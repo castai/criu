@@ -31,16 +31,10 @@
 #include "images/fsnotify.pb-c.h"
 #include "images/fh.pb-c.h"
 
-#include "live_irmap.c"
-
 #undef LOG_PREFIX
 #define LOG_PREFIX "irmap: "
 
-/*
- * Every scanned node lands in the cache, so a container watching a large
- * tree (an IDE on a source checkout) fills it with hundreds of thousands of
- * entries. Keep the chains short.
- */
+/* Every node a scan visits is cached: large watched trees need short chains. */
 #define IRMAP_CACHE_BITS 16
 #define IRMAP_CACHE_SIZE (1 << IRMAP_CACHE_BITS)
 #define IRMAP_CACHE_MASK (IRMAP_CACHE_SIZE - 1)
@@ -50,8 +44,6 @@ static inline int irmap_hashfn(unsigned int s_dev, unsigned long i_ino)
 	return (s_dev + i_ino) & IRMAP_CACHE_MASK;
 }
 
-struct irmap_walk;
-
 struct irmap {
 	unsigned int dev;
 	unsigned long ino;
@@ -60,24 +52,6 @@ struct irmap {
 	bool revalidate;
 	int nr_kids;
 	struct irmap *kids;
-	/* Progress of the scan rooted at this node, see irmap_scan(). */
-	struct irmap_walk *walk;
-};
-
-/*
- * A pre-order walk of a scan root that can stop at a match and resume
- * there on the next lookup. Nodes already visited are in the cache, so no
- * lookup has to walk them again: resolving N watches under a root costs
- * one walk of the root instead of up to N.
- */
-struct irmap_walk {
-	bool started;
-	bool done;
-	int depth;
-	int size;
-	/* Directories being walked and the index of their next child. */
-	struct irmap **dirs;
-	int *next_kid;
 };
 
 static struct irmap *cache[IRMAP_CACHE_SIZE];
@@ -212,78 +186,28 @@ out_err:
 	return -1;
 }
 
-static int irmap_walk_push(struct irmap_walk *w, struct irmap *t)
-{
-	if (w->depth == w->size) {
-		int size = w->size ? w->size * 2 : 16;
+#include "live_irmap.c"
 
-		if (xrealloc_safe(&w->dirs, size * sizeof(*w->dirs)))
-			return -1;
-		if (xrealloc_safe(&w->next_kid, size * sizeof(*w->next_kid)))
-			return -1;
-		w->size = size;
-	}
-
-	w->dirs[w->depth] = t;
-	w->next_kid[w->depth] = 0;
-	w->depth++;
-	return 0;
-}
-
-/*
- * Visit nodes under the root t, in the order a recursive pre-order walk
- * would, until one matches dev:ino. The walk resumes where the previous call
- * stopped; nodes visited before are found through the cache instead.
- */
 static struct irmap *irmap_scan(struct irmap *t, unsigned int dev, unsigned long ino)
 {
-	struct irmap_walk *w = t->walk;
+	struct irmap *c;
+	int i;
 
-	if (!w) {
-		w = xzalloc(sizeof(*w));
-		if (!w)
-			return NULL;
-		t->walk = w;
-	}
-
-	if (w->done)
+	if (irmap_update_stat(t))
 		return NULL;
 
-	if (!w->started) {
-		w->started = true;
-		if (irmap_update_stat(t) || irmap_walk_push(w, t)) {
-			w->done = true;
-			return NULL;
-		}
-		if (t->dev == dev && t->ino == ino)
-			return t;
+	if (t->dev == dev && t->ino == ino)
+		return t;
+
+	if (irmap_update_dir(t))
+		return NULL;
+
+	for (i = 0; i < t->nr_kids; i++) {
+		c = irmap_scan(&t->kids[i], dev, ino);
+		if (c)
+			return c;
 	}
 
-	while (w->depth > 0) {
-		struct irmap *d = w->dirs[w->depth - 1];
-		struct irmap *k;
-
-		if (irmap_update_dir(d) || w->next_kid[w->depth - 1] >= d->nr_kids) {
-			w->depth--;
-			continue;
-		}
-
-		k = &d->kids[w->next_kid[w->depth - 1]++];
-		if (irmap_update_stat(k))
-			continue;
-		/*
-		 * Descend into k on the next step, also when it matches now:
-		 * the next lookup resumes below it.
-		 */
-		if (irmap_walk_push(w, k)) {
-			w->done = true;
-			return (k->dev == dev && k->ino == ino) ? k : NULL;
-		}
-		if (k->dev == dev && k->ino == ino)
-			return k;
-	}
-
-	w->done = true;
 	return NULL;
 }
 
@@ -364,7 +288,7 @@ char *irmap_lookup(unsigned int s_dev, unsigned long i_ino)
 			pr_debug("Skipping %s: no mount of %#x under it\n", o->ir->path, s_dev);
 			continue;
 		}
-		c = irmap_scan(o->ir, s_dev, i_ino);
+		c = live_irmap_scan(o->ir, s_dev, i_ino);
 		if (c) {
 			pr_debug("\tScanned %s\n", c->path);
 			path = c->path;
@@ -378,7 +302,7 @@ char *irmap_lookup(unsigned int s_dev, unsigned long i_ino)
 			continue;
 		}
 		pr_debug("Scanning %s hint\n", h->path);
-		c = irmap_scan(h, s_dev, i_ino);
+		c = live_irmap_scan(h, s_dev, i_ino);
 		if (c) {
 			pr_debug("\tScanned %s\n", c->path);
 			path = c->path;
