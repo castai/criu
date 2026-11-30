@@ -515,6 +515,7 @@ TST_DIR		=				\
 		symlink01			\
 		unbindable			\
 		inotify_overlayfs		\
+		inotify_overlayfs_many		\
 
 TST_DIR_FILE	=				\
 		chroot				\

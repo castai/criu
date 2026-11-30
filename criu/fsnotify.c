@@ -117,104 +117,227 @@ enum {
 #define OVL_WALK_WARN_THRESHOLD	10000
 
 /*
- * Recursively walk a directory tree looking for an inode matching
- * (s_dev, i_ino).  Returns an allocated path string on success,
- * NULL when not found.  The caller is responsible for freeing the
- * returned string via xfree().
+ * Overlay file handles cannot be opened, so the path of a watched inode on
+ * an overlay mount is found by walking the mount. A container watching a
+ * large tree (an IDE on a source checkout) has one watch per directory:
+ * walking the mount again for each of them takes hours with the pod frozen.
  *
- * Note: this function takes ownership of @dirfd and closes it
- * (via fdopendir/closedir) whether it succeeds or fails.
- *
- * @visited is incremented for each inode examined and is used to
- * emit a one-time warning when the walk becomes expensive.
+ * Instead, each overlay mount gets one pre-order walk that stops at a match
+ * and resumes there on the next lookup, and an index of every inode it
+ * visited. Resolving N watches on a mount costs one walk of the mount.
  */
-static char *__walk_overlay_dir(int dirfd, const char *base,
-				unsigned int s_dev,
-				unsigned long i_ino, int depth,
-				unsigned long *visited)
-{
-	DIR *dfd;
-	struct dirent *de;
-	char *found = NULL;
+#define OVL_INDEX_BITS 16
+#define OVL_INDEX_SIZE (1 << OVL_INDEX_BITS)
 
-	if (depth <= 0) {
-		close(dirfd);
+struct ovl_index_entry {
+	unsigned int dev;
+	unsigned long ino;
+	char *path;
+	struct ovl_index_entry *next;
+};
+
+struct ovl_walk {
+	int mnt_id;
+	bool done;
+	unsigned long visited;
+	/* Directories being read, each with its path. */
+	int depth;
+	DIR *dirs[OVL_WALK_MAX_DEPTH];
+	char *bases[OVL_WALK_MAX_DEPTH];
+	struct ovl_index_entry *index[OVL_INDEX_SIZE];
+	struct ovl_walk *next;
+};
+
+static struct ovl_walk *ovl_walks;
+
+static unsigned int ovl_index_hash(unsigned int dev, unsigned long ino)
+{
+	return (dev + ino) & (OVL_INDEX_SIZE - 1);
+}
+
+static struct ovl_index_entry *ovl_index_find(struct ovl_walk *w, unsigned int dev, unsigned long ino)
+{
+	struct ovl_index_entry *e;
+
+	for (e = w->index[ovl_index_hash(dev, ino)]; e; e = e->next)
+		if (e->dev == dev && e->ino == ino)
+			return e;
+	return NULL;
+}
+
+/*
+ * Index path for dev:ino unless the inode is already known: the first path
+ * met in the walk wins, as with the walk that stopped at the first match.
+ */
+static struct ovl_index_entry *ovl_index_add(struct ovl_walk *w, unsigned int dev, unsigned long ino,
+					     const char *path)
+{
+	struct ovl_index_entry *e = ovl_index_find(w, dev, ino);
+	unsigned int hv;
+
+	if (e)
+		return e;
+
+	e = xmalloc(sizeof(*e));
+	if (!e)
+		return NULL;
+	e->path = xstrdup(path);
+	if (!e->path) {
+		xfree(e);
 		return NULL;
 	}
+	e->dev = dev;
+	e->ino = ino;
+	hv = ovl_index_hash(dev, ino);
+	e->next = w->index[hv];
+	w->index[hv] = e;
+	return e;
+}
+
+static int ovl_walk_push(struct ovl_walk *w, int dirfd, const char *base)
+{
+	DIR *dfd;
+	char *b;
 
 	dfd = fdopendir(dirfd);
 	if (!dfd) {
 		pr_perror("Can't fdopendir for overlay walk");
 		close(dirfd);
+		return -1;
+	}
+	b = xstrdup(base);
+	if (!b) {
+		closedir(dfd);
+		return -1;
+	}
+	w->dirs[w->depth] = dfd;
+	w->bases[w->depth] = b;
+	w->depth++;
+	return 0;
+}
+
+static void ovl_walk_pop(struct ovl_walk *w)
+{
+	w->depth--;
+	closedir(w->dirs[w->depth]);
+	xfree(w->bases[w->depth]);
+}
+
+static struct ovl_walk *ovl_walk_get(struct mount_info *m)
+{
+	int root_fd, mount_fd;
+	struct ovl_walk *w;
+	const char *base;
+	struct stat st;
+
+	for (w = ovl_walks; w; w = w->next)
+		if (w->mnt_id == m->mnt_id)
+			return w;
+
+	w = xzalloc(sizeof(*w));
+	if (!w)
 		return NULL;
+	w->mnt_id = m->mnt_id;
+	w->next = ovl_walks;
+	ovl_walks = w;
+
+	root_fd = mntns_get_root_fd(m->nsid);
+	if (root_fd < 0) {
+		w->done = true;
+		return w;
 	}
 
-	while (1) {
+	/*
+	 * ns_mountpoint has a leading dot, e.g. "./tmp/merged",
+	 * which makes it relative to mntns root for openat.
+	 */
+	mount_fd = openat(root_fd, m->ns_mountpoint, O_RDONLY | O_DIRECTORY);
+	if (mount_fd < 0) {
+		pr_perror("Can't open overlay mountpoint %s", m->ns_mountpoint);
+		w->done = true;
+		return w;
+	}
+
+	/*
+	 * The path stored in f_handle->path must be absolute so
+	 * that get_mark_path() can strip the leading "/" and use
+	 * openat(mntns_root, path + 1, O_PATH) on restore.
+	 * ns_mountpoint + 1 gives us e.g. "/tmp/merged".
+	 */
+	base = m->ns_mountpoint + 1;
+
+	/* The mountpoint directory itself can be the target */
+	if (fstat(mount_fd, &st) == 0)
+		ovl_index_add(w, MKKDEV(major(st.st_dev), minor(st.st_dev)), st.st_ino, base);
+
+	if (ovl_walk_push(w, mount_fd, base))
+		w->done = true;
+	return w;
+}
+
+/*
+ * Walk on from where the previous lookup on this mount stopped until an
+ * entry matches (s_dev, i_ino). Returns the indexed path or NULL.
+ */
+static const char *ovl_walk_find(struct ovl_walk *w, unsigned int s_dev, unsigned long i_ino)
+{
+	while (!w->done && w->depth > 0) {
+		DIR *dfd = w->dirs[w->depth - 1];
+		const char *base = w->bases[w->depth - 1];
+		struct ovl_index_entry *e;
+		struct dirent *de;
 		struct stat st;
+		unsigned int dev;
+		char *path;
 
 		errno = 0;
 		de = readdir(dfd);
-		if (!de)
-			break;
+		if (!de) {
+			if (errno)
+				pr_perror("overlay walk: readdir failed on %s", base);
+			ovl_walk_pop(w);
+			continue;
+		}
 
 		if (dir_dots(de))
 			continue;
 
-		if (fstatat(dirfd, de->d_name, &st,
-			    AT_SYMLINK_NOFOLLOW) < 0) {
-			pr_debug("overlay walk: fstatat(%s/%s) failed: %s\n",
-				 base, de->d_name, strerror(errno));
+		if (fstatat(dirfd(dfd), de->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0) {
+			pr_debug("overlay walk: fstatat(%s/%s) failed: %s\n", base, de->d_name, strerror(errno));
 			continue;
 		}
 
-		(*visited)++;
-		if (*visited == OVL_WALK_WARN_THRESHOLD)
+		w->visited++;
+		if (w->visited == OVL_WALK_WARN_THRESHOLD)
 			pr_warn("overlay walk: examined %lu entries so far "
 				"looking for ino %lx, mount may be large\n",
-				*visited, i_ino);
+				w->visited, i_ino);
 
-		if (MKKDEV(major(st.st_dev), minor(st.st_dev)) == s_dev &&
-		    st.st_ino == i_ino) {
-			found = xsprintf("%s/%s", base, de->d_name);
-			if (!found)
-				pr_err("OOM building overlay path for ino %lx\n",
-				       i_ino);
-			break;
+		path = xsprintf("%s/%s", base, de->d_name);
+		if (!path) {
+			pr_err("OOM building overlay path for ino %lx\n", i_ino);
+			continue;
 		}
 
-		if (S_ISDIR(st.st_mode)) {
-			int subfd;
-			char *subbase;
+		dev = MKKDEV(major(st.st_dev), minor(st.st_dev));
+		e = ovl_index_add(w, dev, st.st_ino, path);
 
-			if (live_fsnotify_overlay_skip_dir(st.st_dev, s_dev))
-				continue;
+		/* Descend on the next step, also into a match: the next lookup resumes below it. */
+		if (S_ISDIR(st.st_mode) && !live_fsnotify_overlay_skip_dir(st.st_dev, s_dev) &&
+		    w->depth < OVL_WALK_MAX_DEPTH) {
+			int subfd = openat(dirfd(dfd), de->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 
-			subfd = openat(dirfd, de->d_name,
-				       O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-			if (subfd < 0)
-				continue;
-
-			subbase = xsprintf("%s/%s", base, de->d_name);
-			if (!subbase) {
-				close(subfd);
-				continue;
-			}
-
-			found = __walk_overlay_dir(subfd, subbase,
-						   s_dev, i_ino,
-						   depth - 1,
-						   visited);
-			xfree(subbase);
-			if (found)
-				break;
+			if (subfd >= 0)
+				ovl_walk_push(w, subfd, path);
 		}
+		xfree(path);
+
+		if (dev == s_dev && st.st_ino == i_ino && e)
+			return e->path;
 	}
 
-	if (!de && errno)
-		pr_perror("overlay walk: readdir failed on %s", base);
-
-	closedir(dfd);
-	return found;
+	w->done = true;
+	return NULL;
 }
 
 /*
@@ -226,54 +349,23 @@ static char *find_path_on_overlay(struct mount_info *m,
 				  unsigned int s_dev,
 				  unsigned long i_ino)
 {
-	int root_fd, mount_fd;
-	unsigned long visited = 0;
-	char *base, *found;
-	struct stat st;
+	struct ovl_index_entry *e;
+	struct ovl_walk *w;
+	const char *found;
 
-	root_fd = mntns_get_root_fd(m->nsid);
-	if (root_fd < 0)
+	w = ovl_walk_get(m);
+	if (!w)
 		return NULL;
 
-	/*
-	 * ns_mountpoint has a leading dot, e.g. "./tmp/merged",
-	 * which makes it relative to mntns root for openat.
-	 */
-	mount_fd = openat(root_fd, m->ns_mountpoint, O_RDONLY | O_DIRECTORY);
-	if (mount_fd < 0) {
-		pr_perror("Can't open overlay mountpoint %s",
-			  m->ns_mountpoint);
+	e = ovl_index_find(w, s_dev, i_ino);
+	found = e ? e->path : ovl_walk_find(w, s_dev, i_ino);
+	if (!found) {
+		live_fsnotify_resolution_overlay_walk(w->visited);
 		return NULL;
 	}
 
-	/*
-	 * The path stored in f_handle->path must be absolute so
-	 * that get_mark_path() can strip the leading "/" and use
-	 * openat(mntns_root, path + 1, O_PATH) on restore.
-	 * ns_mountpoint + 1 gives us e.g. "/tmp/merged".
-	 */
-	base = m->ns_mountpoint + 1;
-
-	/* Check if the mountpoint directory itself is the target */
-	if (fstat(mount_fd, &st) == 0 &&
-	    MKKDEV(major(st.st_dev), minor(st.st_dev)) == s_dev &&
-	    st.st_ino == i_ino) {
-		close(mount_fd);
-		return xstrdup(base);
-	}
-
-	found = __walk_overlay_dir(mount_fd, base, s_dev, i_ino,
-				   OVL_WALK_MAX_DEPTH, &visited);
-	/* mount_fd is consumed by fdopendir inside __walk_overlay_dir */
-
-	if (!found)
-		live_fsnotify_resolution_overlay_walk(visited);
-
-	if (found)
-		pr_debug("overlay walk: found ino %lx after %lu entries\n",
-			 i_ino, visited);
-
-	return found;
+	pr_debug("overlay walk: found ino %lx after %lu entries\n", i_ino, w->visited);
+	return xstrdup(found);
 }
 
 
