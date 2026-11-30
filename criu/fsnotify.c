@@ -199,6 +199,11 @@ static int ovl_walk_push(struct ovl_walk *w, int dirfd, const char *base)
 	DIR *dfd;
 	char *b;
 
+	if (w->depth == OVL_WALK_MAX_DEPTH) {
+		close(dirfd);
+		return -1;
+	}
+
 	dfd = fdopendir(dirfd);
 	if (!dfd) {
 		pr_perror("Can't fdopendir for overlay walk");
@@ -277,18 +282,18 @@ static struct ovl_walk *ovl_walk_get(struct mount_info *m)
 
 /*
  * Walk on from where the previous lookup on this mount stopped until an
- * entry matches (s_dev, i_ino). Returns the indexed path or NULL.
+ * entry matches (s_dev, i_ino). Returns an allocated path or NULL.
  */
-static const char *ovl_walk_find(struct ovl_walk *w, unsigned int s_dev, unsigned long i_ino)
+static char *ovl_walk_find(struct ovl_walk *w, unsigned int s_dev, unsigned long i_ino)
 {
 	while (!w->done && w->depth > 0) {
 		DIR *dfd = w->dirs[w->depth - 1];
 		const char *base = w->bases[w->depth - 1];
-		struct ovl_index_entry *e;
 		struct dirent *de;
 		struct stat st;
 		unsigned int dev;
 		char *path;
+		bool match;
 
 		errno = 0;
 		de = readdir(dfd);
@@ -320,7 +325,9 @@ static const char *ovl_walk_find(struct ovl_walk *w, unsigned int s_dev, unsigne
 		}
 
 		dev = MKKDEV(major(st.st_dev), minor(st.st_dev));
-		e = ovl_index_add(w, dev, st.st_ino, path);
+		match = dev == s_dev && st.st_ino == i_ino;
+		/* Failing to index only costs a later lookup of this inode a miss. */
+		ovl_index_add(w, dev, st.st_ino, path);
 
 		/* Descend on the next step, also into a match: the next lookup resumes below it. */
 		if (S_ISDIR(st.st_mode) && !live_fsnotify_overlay_skip_dir(st.st_dev, s_dev) &&
@@ -330,10 +337,9 @@ static const char *ovl_walk_find(struct ovl_walk *w, unsigned int s_dev, unsigne
 			if (subfd >= 0)
 				ovl_walk_push(w, subfd, path);
 		}
+		if (match)
+			return path;
 		xfree(path);
-
-		if (dev == s_dev && st.st_ino == i_ino && e)
-			return e->path;
 	}
 
 	w->done = true;
@@ -351,21 +357,21 @@ static char *find_path_on_overlay(struct mount_info *m,
 {
 	struct ovl_index_entry *e;
 	struct ovl_walk *w;
-	const char *found;
+	char *found;
 
 	w = ovl_walk_get(m);
 	if (!w)
 		return NULL;
 
 	e = ovl_index_find(w, s_dev, i_ino);
-	found = e ? e->path : ovl_walk_find(w, s_dev, i_ino);
+	found = e ? xstrdup(e->path) : ovl_walk_find(w, s_dev, i_ino);
 	if (!found) {
 		live_fsnotify_resolution_overlay_walk(w->visited);
 		return NULL;
 	}
 
 	pr_debug("overlay walk: found ino %lx after %lu entries\n", i_ino, w->visited);
-	return xstrdup(found);
+	return found;
 }
 
 

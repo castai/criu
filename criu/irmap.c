@@ -277,7 +277,7 @@ static struct irmap *irmap_scan(struct irmap *t, unsigned int dev, unsigned long
 		 */
 		if (irmap_walk_push(w, k)) {
 			w->done = true;
-			return NULL;
+			return (k->dev == dev && k->ino == ino) ? k : NULL;
 		}
 		if (k->dev == dev && k->ino == ino)
 			return k;

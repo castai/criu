@@ -25,7 +25,6 @@ TEST_OPTION(dirname, string, "directory name", 1);
 #define NR_DIRS 20000
 #endif
 #define FANOUT	 100
-#define NR_CHECK 3
 
 static int dir_path(char *buf, size_t size, int i)
 {
@@ -62,7 +61,6 @@ static int check_event(int fd, int i, int wd)
 
 int main(int argc, char *argv[])
 {
-	int check[NR_CHECK] = { 0, NR_DIRS / 2, NR_DIRS - 1 };
 	char path[PATH_MAX];
 	int *wds, fd, i;
 
@@ -108,9 +106,10 @@ int main(int argc, char *argv[])
 	test_daemon();
 	test_waitsig();
 
-	for (i = 0; i < NR_CHECK; i++) {
-		if (check_event(fd, check[i], wds[check[i]])) {
-			fail("Watch %d was not restored", check[i]);
+	/* Every watch, so a lookup resumed at any point of the walk is checked. */
+	for (i = 0; i < NR_DIRS; i++) {
+		if (check_event(fd, i, wds[i])) {
+			fail("Watch %d was not restored", i);
 			return 1;
 		}
 	}

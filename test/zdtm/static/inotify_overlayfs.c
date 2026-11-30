@@ -77,7 +77,6 @@ static void cleanup_stale_ovl_dirs(const char *parent)
 #define NR_DIRS 20000
 #endif
 #define FANOUT	 100
-#define NR_CHECK 3
 
 static int *dir_wds;
 
@@ -121,13 +120,13 @@ static int watch_many_dirs(int inotify_fd)
 
 static int check_many_dirs(int inotify_fd)
 {
-	int check[NR_CHECK] = { 0, NR_DIRS / 2, NR_DIRS - 1 };
 	char path[PATH_MAX], buf[BUFF_SIZE];
 	struct inotify_event *ev = (void *)buf;
 	int i, fd;
 
-	for (i = 0; i < NR_CHECK; i++) {
-		many_dir_path(path, sizeof(path), check[i]);
+	/* Every watch, so a lookup resumed at any point of the walk is checked. */
+	for (i = 0; i < NR_DIRS; i++) {
+		many_dir_path(path, sizeof(path), i);
 		strncat(path, "/" TEST_FNAME, sizeof(path) - strlen(path) - 1);
 		fd = open(path, O_CREAT | O_WRONLY, 0600);
 		if (fd < 0) {
@@ -136,9 +135,9 @@ static int check_many_dirs(int inotify_fd)
 		}
 		close(fd);
 
-		if (read(inotify_fd, buf, sizeof(buf)) < (int)sizeof(*ev) || ev->wd != dir_wds[check[i]] ||
+		if (read(inotify_fd, buf, sizeof(buf)) < (int)sizeof(*ev) || ev->wd != dir_wds[i] ||
 		    !(ev->mask & IN_CREATE)) {
-			pr_err("No IN_CREATE event for %s on wd %d\n", path, dir_wds[check[i]]);
+			pr_err("No IN_CREATE event for %s on wd %d\n", path, dir_wds[i]);
 			return -1;
 		}
 	}
