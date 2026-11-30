@@ -33,7 +33,18 @@ TEST_OPTION(dirname, string, "directory name", 1);
 #define BUFF_SIZE ((sizeof(struct inotify_event) + PATH_MAX))
 #define TEST_FNAME "testfile"
 
-#define OVL_DIR_SUFFIX "zdtm_inotify_ovl.XXXXXX"
+/*
+ * Each variant owns its backing dirs and mount points: zdtm runs tests in
+ * parallel, and the --clean hook of one must not remove the other's.
+ */
+#ifdef INOTIFY_OVERLAYFS_MANY
+#define OVL_DIR_PREFIX	 "zdtm_inotify_ovl_many."
+#define OVL_MNT_TEMPLATE "/tmp/zdtm_ino_mnt_many.XXXXXX"
+#else
+#define OVL_DIR_PREFIX	 "zdtm_inotify_ovl."
+#define OVL_MNT_TEMPLATE "/tmp/zdtm_ino_mnt.XXXXXX"
+#endif
+#define OVL_DIR_SUFFIX OVL_DIR_PREFIX "XXXXXX"
 
 static int rm_entry(const char *path, const struct stat *st,
 		    int flag, struct FTW *ftw)
@@ -58,8 +69,8 @@ static void cleanup_stale_ovl_dirs(const char *parent)
 		return;
 
 	while ((de = readdir(d)) != NULL) {
-		if (strncmp(de->d_name, "zdtm_inotify_ovl.",
-			    strlen("zdtm_inotify_ovl.")) != 0)
+		if (strncmp(de->d_name, OVL_DIR_PREFIX,
+			    strlen(OVL_DIR_PREFIX)) != 0)
 			continue;
 		snprintf(path, sizeof(path), "%s/%s", parent, de->d_name);
 		nftw(path, rm_entry, 16, FTW_DEPTH | FTW_PHYS);
@@ -159,7 +170,7 @@ int main(int argc, char *argv[])
 		char ovl_dir[PATH_MAX - 2];
 		char ovl_lower[PATH_MAX], ovl_upper[PATH_MAX];
 		char ovl_work[PATH_MAX];
-		char ovl_mnt[] = "/tmp/zdtm_ino_mnt.XXXXXX";
+		char ovl_mnt[] = OVL_MNT_TEMPLATE;
 		char opts[3 * PATH_MAX + 32];
 
 		/*
