@@ -322,8 +322,7 @@ static char *alloc_openable(unsigned int s_dev, unsigned long i_ino, FhEntry *f_
 				pr_debug("\t\tHandle open failed on overlay,"
 					 " trying dir walk for %lx\n",
 					 i_ino);
-				ovl_path = find_path_on_overlay(m, s_dev,
-								i_ino);
+				ovl_path = live_fsnotify_find_path_on_overlay(m, s_dev, i_ino);
 				if (ovl_path) {
 					if (root_ns_mask & CLONE_NEWNS) {
 						f_handle->has_mnt_id = true;

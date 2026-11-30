@@ -16,16 +16,35 @@
 
 #include "zdtmtst.h"
 
+#ifdef INOTIFY_OVERLAYFS_MANY
+const char *test_doc = "Check C/R of many inotify watches on overlayfs";
+#else
 const char *test_doc = "Check inotify C/R on overlayfs";
+#endif
 const char *test_author = "CRIU contributors";
 
+#ifdef INOTIFY_OVERLAYFS_MANY
+char *dirname = "inotify_overlayfs_many.test";
+#else
 char *dirname = "inotify_overlayfs.test";
+#endif
 TEST_OPTION(dirname, string, "directory name", 1);
 
 #define BUFF_SIZE ((sizeof(struct inotify_event) + PATH_MAX))
 #define TEST_FNAME "testfile"
 
-#define OVL_DIR_SUFFIX "zdtm_inotify_ovl.XXXXXX"
+/*
+ * Each variant owns its backing dirs and mount points: zdtm runs tests in
+ * parallel, and the --clean hook of one must not remove the other's.
+ */
+#ifdef INOTIFY_OVERLAYFS_MANY
+#define OVL_DIR_PREFIX	 "zdtm_inotify_ovl_many."
+#define OVL_MNT_TEMPLATE "/tmp/zdtm_ino_mnt_many.XXXXXX"
+#else
+#define OVL_DIR_PREFIX	 "zdtm_inotify_ovl."
+#define OVL_MNT_TEMPLATE "/tmp/zdtm_ino_mnt.XXXXXX"
+#endif
+#define OVL_DIR_SUFFIX OVL_DIR_PREFIX "XXXXXX"
 
 static int rm_entry(const char *path, const struct stat *st,
 		    int flag, struct FTW *ftw)
@@ -50,14 +69,91 @@ static void cleanup_stale_ovl_dirs(const char *parent)
 		return;
 
 	while ((de = readdir(d)) != NULL) {
-		if (strncmp(de->d_name, "zdtm_inotify_ovl.",
-			    strlen("zdtm_inotify_ovl.")) != 0)
+		if (strncmp(de->d_name, OVL_DIR_PREFIX,
+			    strlen(OVL_DIR_PREFIX)) != 0)
 			continue;
 		snprintf(path, sizeof(path), "%s/%s", parent, de->d_name);
 		nftw(path, rm_entry, 16, FTW_DEPTH | FTW_PHYS);
 	}
 	closedir(d);
 }
+
+#ifdef INOTIFY_OVERLAYFS_MANY
+/*
+ * Watch one directory at a time as an IDE watching a source checkout does.
+ * Resolving each watch with its own walk of the mount would take minutes.
+ */
+#ifndef NR_DIRS
+#define NR_DIRS 20000
+#endif
+#define FANOUT 100
+
+static int *dir_wds;
+
+static void many_dir_path(char *buf, size_t size, int i)
+{
+	snprintf(buf, size, "%s/d%04d/d%03d", dirname, i / FANOUT, i % FANOUT);
+}
+
+static int watch_many_dirs(int inotify_fd)
+{
+	char path[PATH_MAX];
+	int i;
+
+	dir_wds = malloc(NR_DIRS * sizeof(*dir_wds));
+	if (!dir_wds) {
+		pr_perror("Can't allocate watch descriptors");
+		return -1;
+	}
+
+	for (i = 0; i < NR_DIRS; i++) {
+		if (i % FANOUT == 0) {
+			snprintf(path, sizeof(path), "%s/d%04d", dirname, i / FANOUT);
+			if (mkdir(path, 0700)) {
+				pr_perror("Can't create %s", path);
+				return -1;
+			}
+		}
+		many_dir_path(path, sizeof(path), i);
+		if (mkdir(path, 0700)) {
+			pr_perror("Can't create %s", path);
+			return -1;
+		}
+		dir_wds[i] = inotify_add_watch(inotify_fd, path, IN_CREATE);
+		if (dir_wds[i] < 0) {
+			pr_perror("Can't watch %s", path);
+			return -1;
+		}
+	}
+	return 0;
+}
+
+static int check_many_dirs(int inotify_fd)
+{
+	char path[PATH_MAX], buf[BUFF_SIZE];
+	struct inotify_event *ev = (void *)buf;
+	int i, fd;
+
+	/* Every watch, so a lookup resumed at any point of the walk is checked. */
+	for (i = 0; i < NR_DIRS; i++) {
+		many_dir_path(path, sizeof(path), i);
+		strncat(path, "/" TEST_FNAME, sizeof(path) - strlen(path) - 1);
+		fd = open(path, O_CREAT | O_WRONLY, 0600);
+		if (fd < 0) {
+			pr_perror("Can't create %s", path);
+			return -1;
+		}
+		close(fd);
+
+		if (read(inotify_fd, buf, sizeof(buf)) < (int)sizeof(*ev) || ev->wd != dir_wds[i] ||
+		    !(ev->mask & IN_CREATE)) {
+			pr_err("No IN_CREATE event for %s on wd %d\n", path, dir_wds[i]);
+			return -1;
+		}
+	}
+	return 0;
+}
+#endif
 
 int main(int argc, char *argv[])
 {
@@ -74,7 +170,7 @@ int main(int argc, char *argv[])
 		char ovl_dir[PATH_MAX - 2];
 		char ovl_lower[PATH_MAX], ovl_upper[PATH_MAX];
 		char ovl_work[PATH_MAX];
-		char ovl_mnt[] = "/tmp/zdtm_ino_mnt.XXXXXX";
+		char ovl_mnt[] = OVL_MNT_TEMPLATE;
 		char opts[3 * PATH_MAX + 32];
 
 		/*
@@ -187,8 +283,23 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 
+#ifdef INOTIFY_OVERLAYFS_MANY
+	if (watch_many_dirs(inotify_fd)) {
+		close(inotify_fd);
+		return 1;
+	}
+#endif
+
 	test_daemon();
 	test_waitsig();
+
+#ifdef INOTIFY_OVERLAYFS_MANY
+	if (check_many_dirs(inotify_fd)) {
+		fail("Watches on overlayfs directories were not restored");
+		close(inotify_fd);
+		return 1;
+	}
+#endif
 
 	/* After restore, trigger an inotify event */
 	fd = open(watch_path, O_RDONLY);

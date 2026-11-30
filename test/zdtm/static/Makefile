@@ -449,6 +449,7 @@ TST_DIR		=				\
 		inotify01			\
 		inotify02			\
 		inotify04			\
+		inotify_irmap_many		\
 		cgroup00			\
 		rmdir_open			\
 		cgroup01			\
@@ -515,6 +516,7 @@ TST_DIR		=				\
 		symlink01			\
 		unbindable			\
 		inotify_overlayfs		\
+		inotify_overlayfs_many		\
 
 TST_DIR_FILE	=				\
 		chroot				\

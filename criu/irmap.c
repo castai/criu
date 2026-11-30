@@ -31,12 +31,11 @@
 #include "images/fsnotify.pb-c.h"
 #include "images/fh.pb-c.h"
 
-#include "live_irmap.c"
-
 #undef LOG_PREFIX
 #define LOG_PREFIX "irmap: "
 
-#define IRMAP_CACHE_BITS 5
+/* Every node a scan visits is cached: large watched trees need short chains. */
+#define IRMAP_CACHE_BITS 16
 #define IRMAP_CACHE_SIZE (1 << IRMAP_CACHE_BITS)
 #define IRMAP_CACHE_MASK (IRMAP_CACHE_SIZE - 1)
 
@@ -187,6 +186,8 @@ out_err:
 	return -1;
 }
 
+#include "live_irmap.c"
+
 static struct irmap *irmap_scan(struct irmap *t, unsigned int dev, unsigned long ino)
 {
 	struct irmap *c;
@@ -287,7 +288,7 @@ char *irmap_lookup(unsigned int s_dev, unsigned long i_ino)
 			pr_debug("Skipping %s: no mount of %#x under it\n", o->ir->path, s_dev);
 			continue;
 		}
-		c = irmap_scan(o->ir, s_dev, i_ino);
+		c = live_irmap_scan(o->ir, s_dev, i_ino);
 		if (c) {
 			pr_debug("\tScanned %s\n", c->path);
 			path = c->path;
@@ -301,7 +302,7 @@ char *irmap_lookup(unsigned int s_dev, unsigned long i_ino)
 			continue;
 		}
 		pr_debug("Scanning %s hint\n", h->path);
-		c = irmap_scan(h, s_dev, i_ino);
+		c = live_irmap_scan(h, s_dev, i_ino);
 		if (c) {
 			pr_debug("\tScanned %s\n", c->path);
 			path = c->path;
