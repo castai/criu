@@ -24,7 +24,7 @@ TEST_OPTION(dirname, string, "directory name", 1);
 #ifndef NR_DIRS
 #define NR_DIRS 20000
 #endif
-#define FANOUT	 100
+#define FANOUT 100
 
 static int dir_path(char *buf, size_t size, int i)
 {

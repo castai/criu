@@ -30,7 +30,6 @@ char *dirname = "inotify_overlayfs.test";
 #endif
 TEST_OPTION(dirname, string, "directory name", 1);
 
-
 #define BUFF_SIZE ((sizeof(struct inotify_event) + PATH_MAX))
 #define TEST_FNAME "testfile"
 
@@ -76,7 +75,7 @@ static void cleanup_stale_ovl_dirs(const char *parent)
 #ifndef NR_DIRS
 #define NR_DIRS 20000
 #endif
-#define FANOUT	 100
+#define FANOUT 100
 
 static int *dir_wds;
 
