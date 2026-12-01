@@ -197,11 +197,11 @@ fi
 umask 0000
 ./criu/criu check
 ./criu/criu check --all || echo $?
-if [ "$UNAME_M" == "x86_64" ]; then
-	# This fails on aarch64 (aws-graviton2)
+if [ "$UNAME_M" == "x86_64" ] || [ "$UNAME_M" == "aarch64" ]; then
 	./criu/criu cpuinfo dump
 	./criu/criu cpuinfo check
 fi
+make -C test/others/cpuinfo run
 
 export SKIP_PREP=1
 
