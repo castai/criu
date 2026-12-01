@@ -247,13 +247,20 @@ fi
 
 # A user without root dumps the cpuinfo with --unprivileged and
 # CAP_CHECKPOINT_RESTORE, as the live daemon does. Root accepts the image.
+# Older setpriv does not know checkpoint_restore: --unprivileged also
+# accepts CAP_SYS_ADMIN, so use that there.
 UNPRIV_DIR="$WORK/unprivileged-dump"
 mkdir -p "$UNPRIV_DIR"
 chmod 755 "$WORK"
 chown nobody "$UNPRIV_DIR"
+UNPRIV_CAP=${UNPRIV_CAP:-checkpoint_restore}
+if ! setpriv --inh-caps="+$UNPRIV_CAP" true 2>/dev/null; then
+	UNPRIV_CAP=sys_admin
+fi
+echo "unprivileged-dump: using CAP_${UNPRIV_CAP^^}"
 got=pass
 setpriv --reuid=nobody --regid=nogroup --clear-groups \
-	--inh-caps=+checkpoint_restore --ambient-caps=+checkpoint_restore \
+	--inh-caps="+$UNPRIV_CAP" --ambient-caps="+$UNPRIV_CAP" \
 	"$CRIU" cpuinfo dump --unprivileged -D "$UNPRIV_DIR" -o dump.log -v4 || got=fail
 if [ "$got" = pass ]; then
 	$CRIU cpuinfo check -D "$UNPRIV_DIR" -o check.log -v4 || got=fail
