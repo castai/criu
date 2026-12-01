@@ -6,6 +6,9 @@
 #include <string.h>
 #include <sys/auxv.h>
 #include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "compel-cpu.h"
 
@@ -30,15 +33,11 @@
 /* Fallbacks for older headers: include/uapi/linux/prctl.h */
 #ifndef PR_SVE_SET_VL
 #define PR_SVE_SET_VL	   50
-#define PR_SVE_GET_VL	   51
 #define PR_SVE_VL_LEN_MASK 0xffff
-#define PR_SVE_VL_INHERIT  (1 << 17)
 #endif
 #ifndef PR_SME_SET_VL
 #define PR_SME_SET_VL	   63
-#define PR_SME_GET_VL	   64
 #define PR_SME_VL_LEN_MASK 0xffff
-#define PR_SME_VL_INHERIT  (1 << 17)
 #endif
 
 /*
@@ -166,30 +165,50 @@ static void read_cpu_id_mrs(compel_cpuinfo_t *info)
 }
 
 /*
- * Setting the vector length discards the SVE / ZA register state of
- * this thread. Call this function only while the thread has no SVE / ZA
- * state to keep.
+ * Setting the vector length changes the vector length and discards the
+ * SVE / ZA register state of the calling thread, and the processes that
+ * criu forks later inherit the vector length. So probe in a child.
+ * The child has no exit signal: it sends no SIGCHLD to the handlers
+ * of the caller, and only waitpid() with __WALL reaps it.
  *
  * Return 0 if the maximum is unknown.
  */
-static uint32_t probe_vl_max(int set_vl, int get_vl, unsigned long len_mask, unsigned long inherit)
+static uint32_t probe_vl_max(int set_vl, unsigned long len_mask)
 {
-	int old, max;
+	int pfd[2], status, vl = 0;
+	pid_t pid;
 
-	old = prctl(get_vl, 0, 0, 0, 0);
-	if (old < 0)
-		return 0;
-
-	max = prctl(set_vl, AARCH64_VL_REQUEST_MAX, 0, 0, 0);
-	if (max < 0) {
-		pr_warn("Can't probe the maximum vector length: %s\n", strerror(errno));
+	if (pipe(pfd)) {
+		pr_perror("Can't create a pipe to probe the vector length");
 		return 0;
 	}
 
-	if (prctl(set_vl, old & (len_mask | inherit), 0, 0, 0) < 0)
-		pr_warn("Can't restore the vector length: %s\n", strerror(errno));
+	pid = syscall(SYS_clone, 0, 0, NULL, NULL, NULL);
+	if (pid == 0) {
+		int ret = prctl(set_vl, AARCH64_VL_REQUEST_MAX, 0, 0, 0);
 
-	return max & len_mask;
+		if (ret >= 0) {
+			ret &= len_mask;
+			if (write(pfd[1], &ret, sizeof(ret)) != sizeof(ret))
+				_exit(1);
+		}
+		_exit(ret < 0);
+	}
+	close(pfd[1]);
+
+	if (pid < 0) {
+		pr_perror("Can't start a child to probe the vector length");
+	} else {
+		if (read(pfd[0], &vl, sizeof(vl)) != sizeof(vl)) {
+			pr_warn("Can't probe the maximum vector length\n");
+			vl = 0;
+		}
+		if (waitpid(pid, &status, __WALL) < 0)
+			pr_perror("Can't wait for the vector length probe %d", pid);
+	}
+	close(pfd[0]);
+
+	return vl;
 }
 
 int compel_cpuid(compel_cpuinfo_t *info)
@@ -212,9 +231,9 @@ int compel_cpuid(compel_cpuinfo_t *info)
 		read_cpu_id_mrs(info);
 
 	if (compel_test_cpu_cap(info, AARCH64_FEATURE_SVE))
-		info->sve_vl_max = probe_vl_max(PR_SVE_SET_VL, PR_SVE_GET_VL, PR_SVE_VL_LEN_MASK, PR_SVE_VL_INHERIT);
+		info->sve_vl_max = probe_vl_max(PR_SVE_SET_VL, PR_SVE_VL_LEN_MASK);
 	if (compel_test_cpu_cap(info, AARCH64_FEATURE_SME))
-		info->sme_vl_max = probe_vl_max(PR_SME_SET_VL, PR_SME_GET_VL, PR_SME_VL_LEN_MASK, PR_SME_VL_INHERIT);
+		info->sme_vl_max = probe_vl_max(PR_SME_SET_VL, PR_SME_VL_LEN_MASK);
 
 	pr_debug("hwcap %#llx %#llx %#llx %#llx, %u cpu id(s), sve_vl_max %u, sme_vl_max %u\n",
 		 (unsigned long long)info->hwcap[0], (unsigned long long)info->hwcap[1],
