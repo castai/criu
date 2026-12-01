@@ -48,7 +48,7 @@ int cpu_dump_cpuinfo(void)
 	struct cr_img *img;
 	int ret;
 
-	/* If no MIDR_EL1 value is known, write one entry without the identity fields */
+	/* If no CPU identity (MIDR_EL1) is known, write one entry without the identity fields */
 	nr_entries = rt_cpu_info.nr_ids ? rt_cpu_info.nr_ids : 1;
 
 	for (i = 0; i < nr_entries; i++) {
@@ -106,6 +106,30 @@ static size_t nr_hwcap_words_to_compare(CpuinfoAarch64Entry *e)
 	return e->n_hwcap > AARCH64_HWCAP_WORDS ? e->n_hwcap : AARCH64_HWCAP_WORDS;
 }
 
+/*
+ * A process may have the vector length built into its code or cached in
+ * memory, so the host must have the vector length of the image. An image
+ * with SVE / SME but without a vector length comes from a failed probe.
+ * Its vector length is unknown, so refuse it.
+ */
+static int validate_vl(CpuinfoAarch64Entry *e, unsigned int feature, const char *name, bool has_img_vl,
+		       uint32_t img_vl, uint32_t rt_vl)
+{
+	if (!(img_hwcap(e, AARCH64_FEATURE_WORD(feature)) & AARCH64_FEATURE_BIT(feature)))
+		return 0;
+
+	if (!has_img_vl) {
+		pr_err("%s vector length of image is unknown\n", name);
+		return -1;
+	}
+	if (img_vl != rt_vl) {
+		pr_err("%s vector length mismatch (image %u, host %u)\n", name, img_vl, rt_vl);
+		return -1;
+	}
+
+	return 0;
+}
+
 static int validate_fpu(CpuinfoAarch64Entry *e)
 {
 	size_t i;
@@ -120,18 +144,10 @@ static int validate_fpu(CpuinfoAarch64Entry *e)
 		}
 	}
 
-	/*
-	 * A process may have the vector length built into its code or cached in memory.
-	 * Without a vector length in the image there is nothing to compare.
-	 */
-	if (e->has_sve_vl_max && e->sve_vl_max != rt_cpu_info.sve_vl_max) {
-		pr_err("SVE vector length mismatch (image %u, host %u)\n", e->sve_vl_max, rt_cpu_info.sve_vl_max);
+	if (validate_vl(e, AARCH64_FEATURE_SVE, "SVE", e->has_sve_vl_max, e->sve_vl_max, rt_cpu_info.sve_vl_max))
 		return -1;
-	}
-	if (e->has_sme_vl_max && e->sme_vl_max != rt_cpu_info.sme_vl_max) {
-		pr_err("SME vector length mismatch (image %u, host %u)\n", e->sme_vl_max, rt_cpu_info.sme_vl_max);
+	if (validate_vl(e, AARCH64_FEATURE_SME, "SME", e->has_sme_vl_max, e->sme_vl_max, rt_cpu_info.sme_vl_max))
 		return -1;
-	}
 
 	return 0;
 }
@@ -145,10 +161,6 @@ static int validate_ins(CpuinfoAarch64Entry *e)
 		uint64_t ignored = i < AARCH64_HWCAP_WORDS ? ins_ignored_hwcap_mask[i] : 0;
 		uint64_t missing = img_hwcap(e, i) & ~rt_hwcap(i) & ~ignored;
 
-		/*
-		 * Destination might be more feature rich
-		 * but not the reverse.
-		 */
 		if (missing) {
 			pr_err("CPU features of hwcap word %zu required by image are not supported on host (%#llx)\n",
 			       i, (unsigned long long)missing);
@@ -229,9 +241,6 @@ static int validate_features(CpuinfoEntry *img_cpu_info)
 			return -1;
 	}
 
-	/*
-	 * Strict capability mode. Everything must match.
-	 */
 	if ((opts.cpu_cap & CPU_CAP_CPU) && validate_strict(img_cpu_info))
 		return -1;
 
@@ -284,11 +293,7 @@ int cpuinfo_check(void)
 	if (cpu_init())
 		return 1;
 
-	/*
-	 * Force to check all caps if empty passed,
-	 * still allow to check instructions only
-	 * and etc.
-	 */
+	/* With --cpu-cap=none this command would check nothing, so check all, as x86 does */
 	if (opts.cpu_cap == CPU_CAP_NONE)
 		opts.cpu_cap = CPU_CAP_ALL;
 

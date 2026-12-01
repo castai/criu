@@ -42,7 +42,8 @@
 
 /*
  * The kernel's __SVE_VL_MAX in bytes (arch/arm64/include/uapi/asm/sve_context.h).
- * It is above any vector length a CPU implements, so the kernel clamps it.
+ * It is above any vector length a CPU implements. The kernel clamps this
+ * request to the largest vector length that the system supports.
  */
 #define AARCH64_VL_REQUEST_MAX 8192
 
@@ -114,7 +115,7 @@ static void add_cpu_id(compel_cpuinfo_t *info, compel_cpu_id_t id)
 }
 
 /*
- * Prefer sysfs: it lists every CPU, MRS sees only the CPU it runs on.
+ * Prefer sysfs. It lists every CPU. MRS sees only the CPU it runs on.
  * The files are readable without privileges.
  */
 static void read_cpu_ids_sysfs(compel_cpuinfo_t *info)
@@ -165,9 +166,9 @@ static void read_cpu_id_mrs(compel_cpuinfo_t *info)
 }
 
 /*
- * Setting the vector length changes the vector length and discards the
- * SVE / ZA register state of the calling thread, and the processes that
- * criu forks later inherit the vector length. So probe in a child.
+ * PR_SVE_SET_VL / PR_SME_SET_VL change the vector length of the calling
+ * thread and discard its SVE / ZA register state. The processes that criu
+ * forks later inherit the vector length. So probe in a child.
  * The child has no exit signal: it sends no SIGCHLD to the handlers
  * of the caller, and only waitpid() with __WALL reaps it.
  *

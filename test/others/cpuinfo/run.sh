@@ -178,22 +178,43 @@ run_case missing-hwcap fail "$ADD_ABSENT_HWCAP" "$MISSING_HWCAP_ERR"
 run_case missing-hwcap-ins fail "$ADD_ABSENT_HWCAP" "$MISSING_HWCAP_ERR" --cpu-cap=ins
 run_case missing-hwcap-word4 fail 'e["hwcap"].append(1)' "$MISSING_HWCAP_ERR" --cpu-cap=ins
 
-# With --cpu-cap=fpu, SVE / SME in the image require SVE / SME on the host.
+# Listed --cpu-cap values are added to the default fpu,ins: --cpu-cap=fpu
+# still checks instructions, --cpu-cap=fpu,^ins does not.
+run_case missing-hwcap-fpu fail "$ADD_ABSENT_HWCAP" "$MISSING_HWCAP_ERR" --cpu-cap=fpu
+run_case missing-hwcap-fpu-only pass "$ADD_ABSENT_HWCAP" "" --cpu-cap=fpu,^ins
+
+# With the fpu check, SVE / SME in the image require SVE / SME on the host.
 # A host with SVE accepts an image without SVE.
 if grep -qw sve /proc/cpuinfo; then
-	run_case no-sve-image pass "e['hwcap'][0] &= ~$HWCAP_SVE; e.pop('sve_vl_max', None)" "" --cpu-cap=fpu
+	run_case no-sve-image pass "e['hwcap'][0] &= ~$HWCAP_SVE; e.pop('sve_vl_max', None)" "" --cpu-cap=fpu,^ins
 else
-	run_case sve-missing fail "e['hwcap'][0] |= $HWCAP_SVE" "FPU feature sve" --cpu-cap=fpu
+	run_case sve-missing fail "e['hwcap'][0] |= $HWCAP_SVE" "FPU feature sve" --cpu-cap=fpu,^ins
 fi
 if ! grep -qw sme /proc/cpuinfo; then
-	run_case sme-missing fail "e['hwcap'][1] |= $HWCAP2_SME" "FPU feature sme" --cpu-cap=fpu
+	run_case sme-missing fail "e['hwcap'][1] |= $HWCAP2_SME" "FPU feature sme" --cpu-cap=fpu,^ins
 fi
 
-# With --cpu-cap=fpu, the check refuses an image with a different vector length.
-run_case sve-vl-mismatch fail "e['sve_vl_max'] = e.get('sve_vl_max', 0) + 16" \
-	"SVE vector length mismatch" --cpu-cap=fpu
-run_case sme-vl-mismatch fail "e['sme_vl_max'] = e.get('sme_vl_max', 0) + 16" \
-	"SME vector length mismatch" --cpu-cap=fpu
+# With SVE / SME in the image, the check refuses an image without a vector
+# length: the probe failed on the dump side, so the length is unknown.
+if grep -qw sve /proc/cpuinfo; then
+	run_case sve-vl-unknown fail "e.pop('sve_vl_max', None)" \
+		"SVE vector length of image is unknown" --cpu-cap=fpu,^ins
+fi
+if grep -qw sme /proc/cpuinfo; then
+	run_case sme-vl-unknown fail "e.pop('sme_vl_max', None)" \
+		"SME vector length of image is unknown" --cpu-cap=fpu,^ins
+fi
+
+# With the fpu check, the check refuses an image with a different vector length.
+# A vector length counts only with SVE / SME, so this needs them on the host.
+if grep -qw sve /proc/cpuinfo; then
+	run_case sve-vl-mismatch fail "e['sve_vl_max'] += 16" \
+		"SVE vector length mismatch" --cpu-cap=fpu,^ins
+fi
+if grep -qw sme /proc/cpuinfo; then
+	run_case sme-vl-mismatch fail "e['sme_vl_max'] += 16" \
+		"SME vector length mismatch" --cpu-cap=fpu,^ins
+fi
 
 # On a host with SVE / SME, the dump records the maximum vector length:
 # a non-zero multiple of 16 bytes.
@@ -222,6 +243,23 @@ if [ -r /sys/devices/system/cpu/cpu0/regs/identification/midr_el1 ] || grep -qw 
 	run_case other-part-strict fail "$OTHER_PART" "of image is not present on host" --cpu-cap=cpu
 	run_case extra-cpu-id-strict fail 'img["entries"][0]["aarch64_entry"].append(dict(e))' \
 		"CPU identities do not match host" --cpu-cap=cpu
+fi
+
+# A user without root dumps the cpuinfo with --unprivileged and
+# CAP_CHECKPOINT_RESTORE, as the live daemon does. Root accepts the image.
+UNPRIV_DIR="$WORK/unprivileged-dump"
+mkdir -p "$UNPRIV_DIR"
+chmod 755 "$WORK"
+chown nobody "$UNPRIV_DIR"
+got=pass
+setpriv --reuid=nobody --regid=nogroup --clear-groups \
+	--inh-caps=+checkpoint_restore --ambient-caps=+checkpoint_restore \
+	"$CRIU" cpuinfo dump --unprivileged -D "$UNPRIV_DIR" -o dump.log -v4 || got=fail
+if [ "$got" = pass ]; then
+	$CRIU cpuinfo check -D "$UNPRIV_DIR" -o check.log -v4 || got=fail
+	check_result unprivileged-dump pass "$got" "$UNPRIV_DIR/check.log" ""
+else
+	check_result unprivileged-dump pass "$got" "$UNPRIV_DIR/dump.log" ""
 fi
 
 # The check refuses a directory without cpuinfo.
