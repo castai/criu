@@ -18,14 +18,7 @@ fi
 
 WORK=$(mktemp -d)
 SLEEP_PID=
-# shellcheck disable=SC2317 # called by the EXIT trap
-cleanup() {
-	if [ -n "$SLEEP_PID" ]; then
-		kill -9 "$SLEEP_PID" 2>/dev/null || true
-	fi
-	rm -rf "$WORK"
-}
-trap cleanup EXIT
+trap '[ -z "$SLEEP_PID" ] || kill -9 "$SLEEP_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
 
 FAILED=0
 
