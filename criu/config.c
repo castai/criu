@@ -35,6 +35,8 @@
 
 #include "common/xmalloc.h"
 
+#include "live_config.c"
+
 struct cr_options opts;
 char *rpc_cfg_file;
 
@@ -438,6 +440,7 @@ int init_opts(void)
 	opts.network_lock_method = NETWORK_LOCK_DEFAULT;
 	opts.ghost_fiemap = FIEMAP_DEFAULT;
 	opts.decompress_threads = 1;
+	live_init_opts();
 
 	if (cr_plugin_options_init())
 		return -1;

@@ -13,6 +13,7 @@
 #include "util.h"
 #include "rst_info.h"
 #include "asyncd.h"
+#include "live_compression.h"
 #include "common/compiler.h"
 
 static void *asyncd_thread(void *arg)
@@ -85,6 +86,8 @@ static int asyncd(int sk)
 
 	if (nr_threads < 1)
 		nr_threads = 1;
+
+	live_decompress_threads_forbid(false);
 
 	for (i = 0; i < nr_threads; i++) {
 		if (pthread_create(&threads[i], NULL, asyncd_thread, (void *)(long)sk)) {

@@ -111,6 +111,7 @@
 #include "cr-errno.h"
 #include "timer.h"
 #include "sigact.h"
+#include "live_compression.h"
 
 #ifndef arch_export_restore_thread
 #define arch_export_restore_thread __export_restore_thread
@@ -1803,6 +1804,7 @@ static int restore_task_with_children(void *_arg)
 	struct pstree_item *item = arg->item;
 	CoreEntry *core = arg->core;
 
+	live_decompress_threads_forbid(true);
 	return arch_shstk_trampoline(item, core, __restore_task_with_children,
 				     arg);
 }
