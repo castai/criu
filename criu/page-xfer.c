@@ -58,6 +58,8 @@ static void psi2iovec(struct page_server_iov *ps, struct iovec *iov)
 #define PS_IOV_CLOSE	   0x1023
 #define PS_IOV_FORCE_CLOSE 0x1024
 
+#include "live_page_xfer.h"
+
 #define PS_CMD_BITS 16
 #define PS_CMD_MASK ((1 << PS_CMD_BITS) - 1)
 
@@ -335,7 +337,7 @@ static int write_pages_to_server_compressed(struct page_xfer *xfer, int p, unsig
 static int write_pagemap_to_server(struct page_xfer *xfer, struct iovec *iov, u32 flags)
 {
 	struct page_server_iov pi = {
-		.cmd = encode_ps_cmd(opts.compress_mode ? PS_IOV_ADD_F_COMPRESSED : PS_IOV_ADD_F, flags),
+		.cmd = encode_ps_cmd(live_ps_add_cmd(flags), flags),
 		.nr_pages = iov->iov_len / PAGE_SIZE,
 		.vaddr = encode_pointer(iov->iov_base),
 		.dst_id = xfer->dst_id,
@@ -346,6 +348,7 @@ static int write_pagemap_to_server(struct page_xfer *xfer, struct iovec *iov, u3
 
 static void close_server_xfer(struct page_xfer *xfer)
 {
+	live_ps_close_xfer();
 	xfer->sk = -1;
 }
 
@@ -353,12 +356,12 @@ static int open_page_server_xfer(struct page_xfer *xfer, int fd_type, unsigned l
 {
 	char has_parent;
 	struct page_server_iov pi = {
-		.cmd = PS_IOV_OPEN2,
+		.cmd = live_ps_open2_cmd(),
 	};
 
 	xfer->sk = page_server_sk;
 	xfer->write_pagemap = write_pagemap_to_server;
-	xfer->write_pages = opts.compress_mode ? write_pages_to_server_compressed : write_pages_to_server;
+	xfer->write_pages = opts.compress_mode ? live_write_pages_to_server_compressed : write_pages_to_server;
 	xfer->close = close_server_xfer;
 	xfer->dst_id = encode_pm(fd_type, img_id);
 	xfer->parent = NULL;
@@ -376,7 +379,8 @@ static int open_page_server_xfer(struct page_xfer *xfer, int fd_type, unsigned l
 		return -1;
 	}
 
-	if (has_parent)
+	live_ps_open2_done(has_parent);
+	if (has_parent & PS_OPEN2_REPLY_PARENT)
 		xfer->parent = (void *)1; /* This is required for generate_iovs() */
 
 	return 0;
@@ -1584,7 +1588,7 @@ static int page_server_open(int sk, struct page_server_iov *pi)
 	cxfer.dst_id = pi->dst_id;
 
 	if (sk >= 0) {
-		char has_parent = !!cxfer.loc_xfer.parent;
+		char has_parent = (!!cxfer.loc_xfer.parent) | live_ps_open2_reply(pi);
 		if (send_full(sk, &has_parent, sizeof(has_parent), "page-server open response")) {
 			page_server_close();
 			return -1;
@@ -1771,6 +1775,8 @@ static int page_server_add(int sk, struct page_server_iov *pi, u32 flags)
 		return 0;
 
 	len = iov.iov_len;
+	if (live_page_server_add_buffered(lxfer, &len))
+		return -1;
 	while (len > 0) {
 		ssize_t chunk;
 
@@ -1875,6 +1881,8 @@ static int page_server_serve(int sk)
 	bool flushed = false;
 	bool receiving_pages = !opts.lazy_pages;
 
+	live_ps_rbuf_reset();
+
 	if (receiving_pages) {
 		/*
 		 * This socket only accepts data except one thing -- it
@@ -1912,7 +1920,7 @@ static int page_server_serve(int sk)
 		struct page_server_iov pi;
 		u32 cmd;
 
-		ret = recv_full_or_eof(sk, &pi, sizeof(pi), "page-server command");
+		ret = live_ps_recv_full_or_eof(sk, &pi, sizeof(pi), "page-server command");
 		if (ret <= 0)
 			break;
 
@@ -1929,10 +1937,11 @@ static int page_server_serve(int sk)
 		case PS_IOV_PARENT:
 			ret = page_server_check_parent(sk, &pi);
 			break;
-		case PS_IOV_ADD_F_COMPRESSED: {
+		case PS_IOV_ADD_F_COMPRESSED:
+		case PS_IOV_ADD_F_COMPRESSED_BLOCKS: {
 			u32 flags = decode_ps_flags(pi.cmd);
 
-			ret = page_server_add_compressed(sk, &pi, flags);
+			ret = live_page_server_add_compressed(sk, &pi, flags, cmd == PS_IOV_ADD_F_COMPRESSED_BLOCKS);
 			break;
 		}
 		case PS_IOV_ADD_F:
@@ -2566,3 +2575,5 @@ int page_server_start_read(void *buf, unsigned long nr, ps_async_read_complete c
 	else
 		return page_server_start_sync_read(buf, nr, complete, priv);
 }
+
+#include "live_page_xfer.c"
