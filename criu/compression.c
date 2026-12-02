@@ -18,6 +18,7 @@
 #include "common/bug.h"
 #include "compression.h"
 #include "common/xmalloc.h"
+#include "live_compression.h"
 
 #undef LOG_PREFIX
 #define LOG_PREFIX "compression: "
@@ -80,8 +81,12 @@ found:
 	return (unsigned int)available_cpus;
 }
 
+#include "live_compression.c"
+
 unsigned int decompression_thread_limit(unsigned int requested, unsigned int available_cpus)
 {
+	if (live_decompress_threads_forbidden)
+		return 1;
 	if (!available_cpus)
 		available_cpus = 1;
 	if (!requested)

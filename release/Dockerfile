@@ -32,6 +32,10 @@ COPY . /work
 WORKDIR /work
 RUN make -j $(nproc) mrproper
 RUN make -j $(nproc) criu cuda_plugin
+# CLM dumps with --compress, and criu builds without LZ4, with only a note,
+# when it cannot find liblz4: fail the release instead. compression.o is
+# built only with CONFIG_LZ4 (criu/Makefile.crtools).
+RUN test -f criu/compression.o || { echo "criu was built without LZ4 compression" >&2; exit 1; }
 
 FROM scratch
 COPY --from=build /work/criu/criu .

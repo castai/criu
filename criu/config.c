@@ -35,6 +35,8 @@
 
 #include "common/xmalloc.h"
 
+#include "live_config.c"
+
 struct cr_options opts;
 char *rpc_cfg_file;
 
@@ -438,6 +440,7 @@ int init_opts(void)
 	opts.network_lock_method = NETWORK_LOCK_DEFAULT;
 	opts.ghost_fiemap = FIEMAP_DEFAULT;
 	opts.decompress_threads = 1;
+	live_init_opts();
 
 	if (cr_plugin_options_init())
 		return -1;
@@ -1246,6 +1249,7 @@ int check_options(void)
 		 * (see: maybe_read_page_img_streamer_compressed()).
 		 * Keep these paths page-sized.
 		 */
+		live_compress_block_default();
 		if (opts.compress_block_size == 0) {
 			if (opts.use_page_server || opts.addr || opts.stream)
 				opts.compress_block_size = PAGE_SIZE;
@@ -1271,7 +1275,7 @@ int check_options(void)
 	 * Reject the combination early.
 	 */
 	if (opts.compress_mode == COMPRESS_BLOCK && opts.compress_block_size > PAGE_SIZE) {
-		if (opts.use_page_server || opts.addr) {
+		if ((opts.use_page_server || opts.addr) && !live_page_server_takes_blocks()) {
 			pr_err("Multi-page --compress-block is not supported with --page-server (use block size %lu)\n",
 			       (unsigned long)PAGE_SIZE);
 			return 1;

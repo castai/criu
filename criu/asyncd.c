@@ -13,6 +13,7 @@
 #include "util.h"
 #include "rst_info.h"
 #include "asyncd.h"
+#include "live_compression.h"
 #include "common/compiler.h"
 
 static void *asyncd_thread(void *arg)
@@ -86,6 +87,8 @@ static int asyncd(int sk)
 	if (nr_threads < 1)
 		nr_threads = 1;
 
+	live_decompress_threads_forbid(false);
+
 	for (i = 0; i < nr_threads; i++) {
 		if (pthread_create(&threads[i], NULL, asyncd_thread, (void *)(long)sk)) {
 			pr_perror("async: pthread_create");
@@ -112,6 +115,16 @@ int __async_call(const char *func_name, uns_call_t call, int flags, void *arg, s
 	if (unlikely(arg_size > MAX_UNSFD_MSG_SIZE)) {
 		pr_err("async: message size exceeded\n");
 		return -1;
+	}
+
+	/*
+	 * Private file mappings are opened while their VMAs are premapped,
+	 * which happens before the daemon is started (e.g. for compressed
+	 * pages or lazy restore). Do the work right here in that case.
+	 */
+	if (task_entries->asyncd_sk_id < 0) {
+		pr_debug("async: daemon is not running, calling %s (%d, %x) directly\n", func_name, fd, flags);
+		return call(arg, fd, getpid());
 	}
 
 	sk = fdstore_get(task_entries->asyncd_sk_id);

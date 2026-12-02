@@ -556,7 +556,7 @@ usage:
 	       "                        Implies --compress unless --compress-block is set.\n"
 	       "  --decompress-threads N\n"
 	       "                        worker concurrency for LZ4 decode and zero fill\n"
-	       "                        (default: 1 = serial per request; 0 = auto;\n"
+	       "                        (default: 0 = auto; 1 = serial per request;\n"
 	       "                        N > 1 = aggregate worker limit).\n"
 	       "                        Valid range: 0..1024; affinity, batch work, and the\n"
 	       "                        restore-wide budget may reduce active width.\n"
