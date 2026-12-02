@@ -2380,6 +2380,13 @@ int disconnect_from_page_server(void)
 	if (send_psi(page_server_sk, &pi))
 		goto out;
 
+	/*
+	 * The socket is corked since connect: push the close command (and
+	 * any tail still held by the cork) now, or the kernel keeps it for
+	 * up to 200ms while we wait for the reply.
+	 */
+	tcp_nodelay(page_server_sk, true);
+
 	if (recv_full(page_server_sk, &status, sizeof(status), "page-server final status")) {
 		goto out;
 	}
