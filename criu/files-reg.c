@@ -2310,6 +2310,20 @@ ext:
 			if (opts.skip_file_rwx_check) {
 				curr_mode &= ~(S_IRWXU | S_IRWXG | S_IRWXO);
 				saved_mode &= ~(S_IRWXU | S_IRWXG | S_IRWXO);
+				/*
+				 * Kubernetes kubelet sets S_ISGID (and g+rwx) on
+				 * every directory of a volume with an fsGroup each
+				 * time it mounts it. An application that narrowed
+				 * a directory's mode at startup (e.g. a PostgreSQL
+				 * data directory set to 0700) sees the bit return
+				 * when the volume is mounted on the restore node.
+				 * The caller already opted out of permission
+				 * checks, so ignore the bit on directories too.
+				 */
+				if (S_ISDIR(curr_mode)) {
+					curr_mode &= ~S_ISGID;
+					saved_mode &= ~S_ISGID;
+				}
 			}
 
 			if (curr_mode != saved_mode) {
