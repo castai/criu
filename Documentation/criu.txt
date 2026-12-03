@@ -481,10 +481,7 @@ mount -t cgroup -o devices,freezer none devices,freezer
     - *all* for all above set.
 
 +
-The image is written only when *--cpu-cap* is passed. The listed values are
-added to the default *fpu* and *ins*: to leave out a default value, prefix it
-with *^*, for example *fpu,^ins* for the FPU check only. Without an argument,
-*--cpu-cap* means *all*.
+By default the option is set to *fpu* and *ins*.
 
 *--cgroup-root* ['controller':]/'newroot'::
     Change the root for the controller that will be dumped. By default, *criu*
@@ -740,11 +737,9 @@ restored into an existing Pod.
 *--cpu-cap* ['cap'[,'cap'...]]::
     Specify CPU capabilities to be present on the CPU the process is
     restoring. To inverse a capability, prefix it with *^*. This option implies
-    that *--cpu-cap* has been passed on *dump* as well: restore refuses images
-    without cpuinfo. Without *--cpu-cap*, restore checks no CPU capabilities.
-    As on *dump*, the listed values are added to the default *fpu* and *ins*,
-    so pass *fpu,^ins* to check the FPU only. The 'cap' argument can be the
-    following (or a set of comma-separated values):
+    that *--cpu-cap* has been passed on *dump* as well, except *fpu* option
+    case. The 'cap' argument can be the following (or a set of comma-separated
+    values):
 
     *all*:::    Require all capabilities. This is *default* mode if *--cpu-cap*
                 is passed without arguments. Most safe mode.
@@ -755,7 +750,10 @@ restored into an existing Pod.
     *fpu*:::    Require the CPU to have compatible FPU. For example the process
                 might be dumped with xsave capability but attempted to restore
                 without it present on target CPU. In such case we refuse to
-                proceed.
+                proceed. This is *default* mode if *--cpu-cap* is not present
+                in command line. Note this argument might be passed even if
+                on the *dump* no *--cpu-cap* have been specified because FPU
+                frames are always encoded into images.
 
     *ins*:::    Require CPU compatibility on instructions level.
 
@@ -771,7 +769,9 @@ are not adequate, but this can be suppressed by using *--cpu-cap=none*.
 On aarch64 the capabilities are the hardware capabilities (HWCAPs) that
 the kernel reports. They depend on the kernel version and configuration as
 well as on the CPU, so *ins* and *cpu* can refuse the same CPU with a
-different kernel:
+different kernel. The image is written and checked only when *--cpu-cap*
+is passed, and the listed values are added to *fpu* and *ins*: pass
+*fpu,^ins* to check the FPU only:
 
     *fpu*:::    The host must have the FP, ASIMD, SVE and SME features of
                 the image. If the image has SVE or SME, the maximum vector
