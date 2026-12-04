@@ -66,6 +66,23 @@ static int check_pty(int master, int slave, int want)
 	return 0;
 }
 
+static int open_slave(int master)
+{
+	char *name;
+	int fd;
+
+	name = ptsname(master);
+	if (!name) {
+		pr_perror("ptsname failed");
+		return -1;
+	}
+
+	fd = open(name, O_RDWR);
+	if (fd < 0)
+		pr_perror("open(%s) failed", name);
+	return fd;
+}
+
 int main(int argc, char *argv[])
 {
 	int masters[NR_PTYS];
@@ -89,33 +106,31 @@ int main(int argc, char *argv[])
 			return 1;
 		}
 
-		grantpt(masters[i]);
-		unlockpt(masters[i]);
+		if (grantpt(masters[i]) || unlockpt(masters[i])) {
+			pr_perror("Can't unlock pty %d", i);
+			return 1;
+		}
 	}
 
-	low_slave = open(ptsname(masters[LOW_IDX]), O_RDWR);
-	if (low_slave < 0) {
-		pr_perror("open(%s) failed", ptsname(masters[LOW_IDX]));
+	low_slave = open_slave(masters[LOW_IDX]);
+	if (low_slave < 0)
 		return 1;
-	}
 
-	high_slave = open(ptsname(masters[HIGH_IDX]), O_RDWR);
-	if (high_slave < 0) {
-		pr_perror("open(%s) failed", ptsname(masters[HIGH_IDX]));
+	high_slave = open_slave(masters[HIGH_IDX]);
+	if (high_slave < 0)
 		return 1;
-	}
 
-	/* Free every other index, so restore has to walk past them. */
+	/* Free all the other indices, so restore has to walk past them. */
 	for (i = 0; i < NR_PTYS; i++) {
 		if (i == LOW_IDX || i == HIGH_IDX)
 			continue;
 		close(masters[i]);
 	}
 
+	signal(SIGHUP, SIG_IGN);
+
 	test_daemon();
 	test_waitsig();
-
-	signal(SIGHUP, SIG_IGN);
 
 	if (check_pty(masters[LOW_IDX], low_slave, LOW_IDX))
 		return 1;

@@ -586,6 +586,10 @@ static char *path_from_reg(struct file_desc *d)
 	return rfi->path;
 }
 
+// LIVE fix ptty limit
+/* Kernel's NR_UNIX98_PTY_MAX: devpts never hands out a higher index. */
+#define LIVE_PTY_INDEX_MAX (1 << 20)
+
 static int __pty_open_ptmx_index(int index, int flags, int (*cb)(void *arg, int flags), void *arg, char *path)
 {
 	int *fds, nr_fds, i, ret = -1, cur_idx;
@@ -596,9 +600,15 @@ static int __pty_open_ptmx_index(int index, int flags, int (*cb)(void *arg, int 
 	 * wanted index, so a fresh devpts instance (indices start at 0)
 	 * cannot reach index >= 32: a container with many terminals open
 	 * fails to restore. Size the array to cover every index up to the
-	 * wanted one instead.
+	 * wanted one instead: each open returns the lowest free index, so
+	 * index + 1 opens either reach it or prove it is taken.
+	 *
+	 * Up to index spares stay open at once. Restore has already raised
+	 * RLIMIT_NOFILE to fs.nr_open (init_service_fd()), and the kernel
+	 * never hands out an index >= NR_UNIX98_PTY_MAX, so reject anything
+	 * above that from a corrupted image before allocating.
 	 */
-	if (index < 0) {
+	if (index < 0 || index >= LIVE_PTY_INDEX_MAX) {
 		pr_err("Invalid pty index %d for %s\n", index, path);
 		return -1;
 	}
@@ -615,7 +625,12 @@ static int __pty_open_ptmx_index(int index, int flags, int (*cb)(void *arg, int 
 	for (i = 0; i < nr_fds; i++) {
 		fds[i] = cb(arg, flags);
 		if (fds[i] < 0) {
-			pr_err("Can't open %s\n", path);
+			// LIVE fix ptty limit
+			if (errno == EMFILE || errno == ENFILE)
+				pr_perror("Out of fds opening %s while walking to pty index %d (%d spares open)",
+					  path, index, i);
+			else
+				pr_err("Can't open %s\n", path);
 			break;
 		}
 
@@ -634,8 +649,9 @@ static int __pty_open_ptmx_index(int index, int flags, int (*cb)(void *arg, int 
 		}
 
 		/*
-		 * Maybe indices are already borrowed by
-		 * someone else, so no need to continue.
+		 * A lower index means the wanted one may still be free: keep
+		 * this spare open and try again. A higher index means the
+		 * wanted one is already borrowed by someone else.
 		 */
 		// LIVE fix ptty limit
 		if (cur_idx < index)
