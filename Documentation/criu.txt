@@ -765,6 +765,23 @@ For example, this option can be used in case *--cpu-cap=cpu* was used
 during *dump*, and images are migrated to a less capable CPU and are
 to be restored. By default, *criu* shows an error that CPU capabilities
 are not adequate, but this can be suppressed by using *--cpu-cap=none*.
++
+On aarch64 the capabilities are the hardware capabilities (HWCAPs) that
+the kernel reports. They depend on the kernel version and configuration as
+well as on the CPU, so *ins* and *cpu* can refuse the same CPU with a
+different kernel. The image is written and checked only when *--cpu-cap*
+is passed, and the listed values are added to *fpu* and *ins*: pass
+*fpu,^ins* to check the FPU only:
+
+    *fpu*:::    The host must have the FP, ASIMD, SVE and SME features of
+                the image. If the image has SVE or SME, the maximum vector
+                length must be equal.
+
+    *ins*:::    The host must have all the HWCAPs of the image. The host can
+                have more. HWCAP_EVTSTRM and HWCAP_CPUID are ignored.
+
+    *cpu*:::    The HWCAPs and the CPU identities (MIDR_EL1) must be equal.
+                A different CPU model never blocks restore in other modes.
 
 *--weak-sysctls*::
    Silently skip restoring sysctls that are not available. This allows

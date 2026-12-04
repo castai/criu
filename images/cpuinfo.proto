@@ -37,6 +37,23 @@ message cpuinfo_s390_entry {
 	repeated uint64		hwcap		= 2;
 }
 
+/*
+ * One entry per distinct CPU identity (MIDR_EL1) on the host.
+ * If no identity is known, there is one entry without the identity fields.
+ * The hwcap words and vector lengths are the same in every entry.
+ */
+message cpuinfo_aarch64_entry {
+	optional uint32		implementer	= 1;
+	optional uint32		part		= 2;
+	optional uint32		variant		= 3;
+	optional uint32		revision	= 4;
+	/* [0] = AT_HWCAP, [1] = AT_HWCAP2, [2] = AT_HWCAP3, [3] = AT_HWCAP4, ... */
+	repeated uint64		hwcap		= 5;
+	/* Maximum vector lengths in bytes. Absent without SVE / SME or if the probe failed. */
+	optional uint32		sve_vl_max	= 6;
+	optional uint32		sme_vl_max	= 7;
+}
+
 message cpuinfo_entry {
 	/*
 	 * Usually on SMP system there should be same CPUs
@@ -46,4 +63,5 @@ message cpuinfo_entry {
 	repeated cpuinfo_x86_entry	x86_entry	= 1;
 	repeated cpuinfo_ppc64_entry	ppc64_entry	= 2;
 	repeated cpuinfo_s390_entry	s390_entry	= 3;
+	repeated cpuinfo_aarch64_entry	aarch64_entry	= 4;
 }

@@ -21,7 +21,11 @@ lib-name		:= $(LIBCOMPEL_A)
 lib-y			+= src/lib/log.o
 host-lib-y		+= src/lib/log.o
 
+ifeq ($(ARCH),aarch64)
+lib-y			+= arch/$(ARCH)/src/lib/live_cpu.o
+else
 lib-y			+= arch/$(ARCH)/src/lib/cpu.o
+endif
 lib-y			+= arch/$(ARCH)/src/lib/infect.o
 lib-y			+= src/lib/infect-rpc.o
 lib-y			+= src/lib/infect-util.o
