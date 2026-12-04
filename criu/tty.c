@@ -588,13 +588,31 @@ static char *path_from_reg(struct file_desc *d)
 
 static int __pty_open_ptmx_index(int index, int flags, int (*cb)(void *arg, int flags), void *arg, char *path)
 {
-	int fds[32], i, ret = -1, cur_idx;
+	int *fds, nr_fds, i, ret = -1, cur_idx;
 
-	memset(fds, 0xff, sizeof(fds));
+	// LIVE fix ptty limit
+	/*
+	 * Upstream keeps at most 32 spare ptmx fds while walking up to the
+	 * wanted index, so a fresh devpts instance (indices start at 0)
+	 * cannot reach index >= 32: a container with many terminals open
+	 * fails to restore. Size the array to cover every index up to the
+	 * wanted one instead.
+	 */
+	if (index < 0) {
+		pr_err("Invalid pty index %d for %s\n", index, path);
+		return -1;
+	}
+
+	nr_fds = index + 1;
+	fds = xmalloc(nr_fds * sizeof(*fds));
+	if (!fds)
+		return -1;
+
+	memset(fds, 0xff, nr_fds * sizeof(*fds));
 
 	mutex_lock(tty_mutex);
 
-	for (i = 0; i < ARRAY_SIZE(fds); i++) {
+	for (i = 0; i < nr_fds; i++) {
 		fds[i] = cb(arg, flags);
 		if (fds[i] < 0) {
 			pr_err("Can't open %s\n", path);
@@ -619,19 +637,23 @@ static int __pty_open_ptmx_index(int index, int flags, int (*cb)(void *arg, int 
 		 * Maybe indices are already borrowed by
 		 * someone else, so no need to continue.
 		 */
-		if (cur_idx < index && (index - cur_idx) < ARRAY_SIZE(fds))
+		// LIVE fix ptty limit
+		if (cur_idx < index)
 			continue;
 
 		pr_err("Unable to open %s with specified index %d\n", path, index);
 		break;
 	}
 
-	for (i = 0; i < ARRAY_SIZE(fds); i++) {
+	// LIVE fix ptty limit
+	for (i = 0; i < nr_fds; i++) {
 		if (fds[i] >= 0)
 			close(fds[i]);
 	}
 
 	mutex_unlock(tty_mutex);
+
+	xfree(fds);
 
 	return ret;
 }
