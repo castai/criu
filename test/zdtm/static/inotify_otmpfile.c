@@ -6,6 +6,8 @@
 #include <errno.h>
 #include <string.h>
 #include <stdlib.h>
+#include <poll.h>
+#include <time.h>
 
 #include "zdtmtst.h"
 
@@ -47,6 +49,58 @@ static int assert_watch_present(int watch_fd, int wd)
 	return -1;
 }
 
+#define EVENT_POLL_TIMEOUT_MS 5000
+
+static long long monotonic_ms(void)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts))
+		return -1;
+	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Read the next inotify event without hanging the test after a bad restore. */
+static int read_inotify_event(int inotify_fd, struct inotify_event *event)
+{
+	struct pollfd pfd = { .fd = inotify_fd, .events = POLLIN, .revents = 0 };
+	long long deadline = monotonic_ms() + EVENT_POLL_TIMEOUT_MS;
+
+	for (;;) {
+		long long deadline_left = deadline - monotonic_ms();
+		int ret;
+
+		if (deadline_left <= 0) {
+			fail("no inotify event after %d ms", EVENT_POLL_TIMEOUT_MS);
+			return -1;
+		}
+
+		ret = poll(&pfd, 1, deadline_left);
+		if (ret < 0) {
+			if (errno == EINTR) {
+				pfd.revents = 0;
+				continue;
+			}
+			pr_perror("poll inotify fd");
+			return -1;
+		}
+		if (!(pfd.revents & POLLIN))
+			continue;
+
+		ret = read(inotify_fd, event, sizeof(*event));
+		if (ret == sizeof(*event))
+			return 0;
+		if (ret < 0 && (errno == EINTR || errno == EAGAIN))
+			continue;
+		if (ret < 0) {
+			pr_perror("read inotify event");
+		} else {
+			fail("short inotify event read: %d", (int)ret);
+		}
+		return -1;
+	}
+}
+
 /*
  * The target remains live (target_fd is open) and the inotify watch remains
  * registered, but O_TMPFILE supplies no ordinary pathname. On castai/criu
@@ -82,7 +136,7 @@ int main(int argc, char *argv[])
 	}
 	snprintf(target_proc_path, sizeof(target_proc_path), "/proc/self/fd/%d", target_fd);
 
-	watch_fd = inotify_init1(0);
+	watch_fd = inotify_init1(IN_NONBLOCK);
 	if (watch_fd < 0) {
 		pr_perror("inotify_init1");
 		return -1;
@@ -112,8 +166,10 @@ int main(int argc, char *argv[])
 	/* Rebuilding the ghost inode can deliver IN_ATTRIB first; the next
 	 * notify on this watch must still include this modify. */
 	for (;;) {
-		if (read(watch_fd, &event, sizeof(event)) < 0) {
-			pr_perror("inotify event not delivered after restore");
+		if (read_inotify_event(watch_fd, &event))
+			return -1;
+		if (event.mask & IN_IGNORED) {
+			fail("restored watch was invalidated during restoration");
 			return -1;
 		}
 		if (event.wd != wd) {

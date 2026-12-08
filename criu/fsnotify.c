@@ -461,7 +461,7 @@ int check_open_handle(unsigned int s_dev, unsigned long i_ino, FhEntry *f_handle
 	}
 
 	if ((mi->fstype->code == FSTYPE__TMPFS) || (mi->fstype->code == FSTYPE__DEVTMPFS)) {
-		pr_err("Can't find suitable path for handle (dev %#x ino %#lx): %d\n", s_dev, i_ino,
+		pr_debug("Can't find suitable path for handle (dev %#x ino %#lx): %d\n", s_dev, i_ino,
 		       (int)PTR_ERR(path));
 		/*
 		 * A live tmpfs inode can be unnameable (O_TMPFILE). Let the

@@ -1,1 +1,1 @@
-{'flavor': 'ns', 'flags': 'suid noauto', 'opts': '--force-irmap --irmap-scan-path /tmp'} # Pending correct ghost-watch restore
+{'flavor': 'ns', 'flags': 'suid', 'opts': '--force-irmap --irmap-scan-path /tmp'}
