@@ -31,6 +31,9 @@
 #include "crtools.h"
 #include "files.h"
 #include "files-reg.h"
+#include "rst-malloc.h"
+#include "restorer.h"
+#include "live_fsnotify.h"
 #include "file-ids.h"
 #include "criu-log.h"
 #include "kerndat.h"
@@ -70,6 +73,8 @@ struct fsnotify_file_info {
 	struct list_head marks;
 	struct file_desc d;
 };
+
+#include "live_inotify.c"
 
 /* File handle */
 typedef struct {
@@ -462,12 +467,8 @@ int check_open_handle(unsigned int s_dev, unsigned long i_ino, FhEntry *f_handle
 
 	if ((mi->fstype->code == FSTYPE__TMPFS) || (mi->fstype->code == FSTYPE__DEVTMPFS)) {
 		pr_debug("Can't find suitable path for handle (dev %#x ino %#lx): %d\n", s_dev, i_ino,
-		       (int)PTR_ERR(path));
-		/*
-		 * A live tmpfs inode can be unnameable (O_TMPFILE). Let the
-		 * deferred resolution decide: a target backed by the ghost
-		 * registry can be restored, otherwise strict final dump fails.
-		 */
+			 (int)PTR_ERR(path));
+		/* The target may be a nameless inode dumped through the ghost registry. */
 		goto fault;
 	}
 
@@ -798,7 +799,7 @@ err:
 	return path;
 }
 
-static int restore_one_inotify(int inotify_fd, struct fsnotify_mark_info *info)
+static int restore_one_inotify(int inotify_fd, uint32_t inotify_id, struct fsnotify_mark_info *info)
 {
 	InotifyWdEntry *iwe = info->iwe;
 	int ret = -1, target = -1;
@@ -813,6 +814,15 @@ static int restore_one_inotify(int inotify_fd, struct fsnotify_mark_info *info)
 		} else {
 			pr_err("Failed to get path for inotify wd %#x (dev %#x ino %#" PRIx64 " mask %#x)\n",
 			       iwe->wd, iwe->s_dev, iwe->i_ino, iwe->mask);
+		}
+		goto err;
+	}
+
+	if (info->remap) {
+		ret = live_fsnotify_defer_ghost_watch(inotify_id, iwe, info->remap);
+		if (!ret && ioctl(inotify_fd, INOTIFY_IOC_SETNEXTWD, iwe->wd)) {
+			pr_perror("Can't reserve deferred inotify wd %#x", iwe->wd);
+			ret = -1;
 		}
 		goto err;
 	}
@@ -966,7 +976,7 @@ static int open_inotify_fd(struct file_desc *d, int *new_fd)
 
 	list_for_each_entry(wd_info, &info->marks, list) {
 		pr_info("\tRestore 0x%x wd for %#08x\n", wd_info->iwe->wd, wd_info->iwe->id);
-		if (restore_one_inotify(tmp, wd_info)) {
+		if (restore_one_inotify(tmp, info->ife->id, wd_info)) {
 			pr_err("Failed to restore inotify wd %#x for id %#08x\n",
 			       wd_info->iwe->wd, wd_info->iwe->id);
 			close_safe(&tmp);
@@ -1106,7 +1116,10 @@ static int collect_one_inotify(void *o, ProtobufCMessage *msg, struct cr_img *im
 		}
 	}
 
-	return file_desc_add(&info->d, info->ife->id, &inotify_desc_ops);
+	if (file_desc_add(&info->d, info->ife->id, &inotify_desc_ops))
+		return -1;
+
+	return live_fsnotify_collect_ghost_watches(info->ife);
 }
 
 struct collect_image_info inotify_cinfo = {

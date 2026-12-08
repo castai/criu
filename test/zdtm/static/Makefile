@@ -59,6 +59,7 @@ TST_NOFILE	:=				\
 		sock_filter00			\
 		sock_filter01			\
 		msgque				\
+		inotify_otmpfile		\
 		inotify_system			\
 		inotify_system_nodel		\
 		shm				\
@@ -180,7 +181,6 @@ TST_NOFILE	:=				\
 		epoll01				\
 		signalfd00			\
 		inotify_irmap			\
-		inotify_otmpfile		\
 		fanotify00			\
 		uptime_grow			\
 		session00			\

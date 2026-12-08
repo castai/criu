@@ -155,6 +155,13 @@ struct deferred_proc_fd {
 	char path[128]; /* path relative to /proc, e.g. "1/task/7/stat" */
 };
 
+struct live_inotify_watch_args {
+	int inotify_fd;
+	int target_fd;
+	unsigned int wd;
+	unsigned int mask;
+};
+
 struct task_restore_args {
 	struct thread_restore_args *t; /* thread group leader */
 
@@ -210,6 +217,8 @@ struct task_restore_args {
 
 	int *inotify_fds; /* fds to cleanup inotify events at CR_STATE_RESTORE_SIGCHLD stage */
 	unsigned int inotify_fds_n;
+	struct live_inotify_watch_args *ghost_watches;
+	unsigned int ghost_watches_n;
 
 	struct deferred_proc_fd *deferred_fds; /* live-thread proc fds to reopen after clone() */
 	unsigned int deferred_fds_n;

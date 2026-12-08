@@ -36,11 +36,8 @@ static int assert_watch_present(int watch_fd, int wd)
 		test_msg("restored fdinfo: %s", line);
 		if (sscanf(line, "inotify wd:%x", &entry_wd) != 1)
 			continue;
-		if (entry_wd != wd) {
-			fclose(f);
-			fail("restored watch wd changed: %#x != %#x", entry_wd, wd);
-			return -1;
-		}
+		if (entry_wd != wd)
+			continue;
 		fclose(f);
 		return 0;
 	}
@@ -110,7 +107,7 @@ static int read_inotify_event(int inotify_fd, struct inotify_event *event)
  */
 int main(int argc, char *argv[])
 {
-	int target_fd, watch_fd, wd;
+	int target_fd, ordinary_fd, watch_fd, wd, ordinary_wd;
 	char target_proc_path[64], buf[sizeof(TARGET_CONTENT)];
 	struct inotify_event event;
 
@@ -146,6 +143,16 @@ int main(int argc, char *argv[])
 		pr_perror("inotify_add_watch");
 		return -1;
 	}
+	ordinary_fd = open("/tmp/ordinary", O_RDWR | O_CREAT | O_TRUNC, 0600);
+	if (ordinary_fd < 0) {
+		pr_perror("open ordinary watch target");
+		return -1;
+	}
+	ordinary_wd = inotify_add_watch(watch_fd, "/tmp/ordinary", IN_MODIFY);
+	if (ordinary_wd < 0) {
+		pr_perror("inotify_add_watch for ordinary file");
+		return -1;
+	}
 
 	test_daemon();
 	test_waitsig();
@@ -157,7 +164,7 @@ int main(int argc, char *argv[])
 	}
 
 	/* The restored watch must still be effective, not just the watch fd. */
-	if (assert_watch_present(watch_fd, wd))
+	if (assert_watch_present(watch_fd, wd) || assert_watch_present(watch_fd, ordinary_wd))
 		return -1;
 	if (pwrite(target_fd, "X", 1, 0) != 1) {
 		pr_perror("write restored target");
@@ -181,6 +188,7 @@ int main(int argc, char *argv[])
 	}
 
 	close(watch_fd);
+	close(ordinary_fd);
 	close(target_fd);
 	pass();
 	return 0;
