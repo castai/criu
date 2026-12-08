@@ -463,7 +463,12 @@ int check_open_handle(unsigned int s_dev, unsigned long i_ino, FhEntry *f_handle
 	if ((mi->fstype->code == FSTYPE__TMPFS) || (mi->fstype->code == FSTYPE__DEVTMPFS)) {
 		pr_err("Can't find suitable path for handle (dev %#x ino %#lx): %d\n", s_dev, i_ino,
 		       (int)PTR_ERR(path));
-		goto err;
+		/*
+		 * A live tmpfs inode can be unnameable (O_TMPFILE). Let the
+		 * deferred resolution decide: a target backed by the ghost
+		 * registry can be restored, otherwise strict final dump fails.
+		 */
+		goto fault;
 	}
 
 	if (!opts.force_irmap)

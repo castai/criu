@@ -180,6 +180,7 @@ TST_NOFILE	:=				\
 		epoll01				\
 		signalfd00			\
 		inotify_irmap			\
+		inotify_otmpfile		\
 		fanotify00			\
 		uptime_grow			\
 		session00			\
