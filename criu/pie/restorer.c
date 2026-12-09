@@ -2207,6 +2207,8 @@ static int cleanup_inotify_events(int inotify_fd)
 	return 0;
 }
 
+#include "live_inotify_restorer.c"
+
 /*
  * When we restore inotifies we can open and close files we create a watch
  * for. So we need to cleanup these auxiliary events which we've generated.
@@ -2858,6 +2860,10 @@ __visible long __export_restore_task(struct task_restore_args *args)
 		goto core_restore_end;
 
 	restore_finish_stage(task_entries_local, CR_STATE_RESTORE_SIGCHLD);
+
+	// LIVE ghost watches: every ghost name is unlinked by now
+	if (live_restore_ghost_inotify_watches(args))
+		goto core_restore_end;
 
 	rst_tcp_socks_all(args);
 
