@@ -45,6 +45,7 @@
 #include "sk-packet.h"
 #include "common/lock.h"
 #include "files.h"
+#include "live_fsnotify.h"
 #include "pipes.h"
 #include "fifo.h"
 #include "sk-inet.h"
@@ -505,7 +506,9 @@ static int collect_inotify_fds(struct task_restore_args *ta)
 
 		pr_debug("Collect inotify fd %d to cleanup later\n", *inotify_fd);
 	}
-	return 0;
+
+	// LIVE ghost watches: a separate RM_PRIVATE array, after inotify_fds
+	return live_fsnotify_collect_restorer_args(ta);
 }
 
 static int collect_deferred_proc_fds(struct task_restore_args *ta)
@@ -3537,6 +3540,7 @@ static int sigreturn_restore(pid_t pid, struct task_restore_args *task_args, uns
 		}
 	}
 	RST_MEM_FIXUP_PPTR(task_args->inotify_fds);
+	RST_MEM_FIXUP_PPTR(task_args->ghost_watches);
 	RST_MEM_FIXUP_PPTR(task_args->deferred_fds);
 
 	task_args->compatible_mode = core_is_compat(core);

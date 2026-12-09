@@ -552,6 +552,15 @@ int irmap_scan_path_add(char *path)
 		return -1;
 	}
 
+	// LIVE irmap root scan path
+	/*
+	 * Paths are looked up relative to the mntns root as path + 1, so "/"
+	 * would become "" and fail to stat: the scan of the whole rootfs
+	 * would find nothing. Spell it "/." like the hint above.
+	 */
+	if (path[strspn(path, "/")] == '\0')
+		path = "/.";
+
 	o->ir->path = xstrdup(path);
 	if (!o->ir->path) {
 		xfree(o->ir);

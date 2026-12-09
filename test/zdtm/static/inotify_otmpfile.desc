@@ -1,1 +1,1 @@
-{'flavor': 'ns', 'flags': 'suid noauto', 'opts': '--force-irmap --irmap-scan-path /tmp'} # Unfinished restore: do not run until the restored watch works
+{'flavor': 'ns', 'flags': 'suid', 'opts': '--force-irmap --irmap-scan-path /tmp'}
