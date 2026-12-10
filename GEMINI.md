@@ -106,6 +106,22 @@ Here are some of the main points:
      */
     ```
 
+## Live-specific Code
+
+This fork carries Live-only behaviour that upstream CRIU does not have. Keep
+it out of upstream files so that merging upstream stays cheap:
+
+-   Put new or substantially changed code in `criu/live_<area>.c` and expose the
+    hooks it needs in `criu/include/live_<area>.h`.
+-   `live_*.c` files are `#include`d by the upstream file that owns the area
+    (for example `fsnotify.c` includes `live_fsnotify.c`, `config.c` includes
+    `live_config.c`), so they can use the file's private helpers and macros.
+    They are not compiled as separate objects.
+-   Keep the upstream file's own diff to small, obvious calls into the `live_`
+    code. Do not rename or restructure upstream code to make the Live code fit.
+-   Start the `live_` file with a short comment explaining why the behaviour
+    differs from upstream.
+
 ## Code Layout
 
 The code is organized into the following directories:

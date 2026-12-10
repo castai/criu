@@ -42,6 +42,7 @@
 #include "pstree.h"
 #include "fdstore.h"
 #include "tty.h"
+#include "live_tty.h"
 
 /*
  * Here are some notes about overall TTY c/r design. At moment
@@ -1121,6 +1122,9 @@ out:
 	if (pty_open_slaves(slave))
 		goto err;
 
+	if (live_tty_serve_ctty(slave, fd))
+		goto err;
+
 	ret = fd;
 	fd = -1;
 err:
@@ -1631,6 +1635,9 @@ static int tty_setup_slavery(void)
 			tty_show_pty_info("    `- sibling", peer);
 	}
 
+	if (live_tty_setup_ctty_from_slave())
+		return -1;
+
 	return tty_setup_orphan_slavery();
 }
 
@@ -1652,14 +1659,18 @@ static int verify_termios(u32 id, TermiosEntry *e)
 static int verify_info(TtyInfoEntry *tie, struct tty_driver *driver)
 {
 	/*
-	 * Master peer must have all parameters present,
-	 * while slave peer must have either all parameters present
-	 * or don't have them at all.
+	 * Master peer must have all parameters present, while slave peer must
+	 * have either all parameters present or none of them. A controlling
+	 * terminal hung up at dump time is the only master-shaped entry allowed
+	 * to have none: it is restored from the session's slave.
 	 */
 	if (term_opts_missing_any(tie)) {
 		if (__tty_is_master(driver)) {
-			pr_err("Corrupted master peer %#x\n", tie->id);
-			return -1;
+			if (!live_tty_hung_up_ctty_ok(driver->type, tie->sid,
+						       term_opts_missing_all(tie))) {
+				pr_err("Corrupted master peer %#x\n", tie->id);
+				return -1;
+			}
 		} else if (!term_opts_missing_all(tie)) {
 			pr_err("Corrupted slave peer %#x\n", tie->id);
 			return -1;
@@ -2512,3 +2523,5 @@ err:
 	close(dfd);
 	return exit_code;
 }
+
+#include "live_tty.c"
