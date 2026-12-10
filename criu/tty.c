@@ -42,6 +42,7 @@
 #include "pstree.h"
 #include "fdstore.h"
 #include "tty.h"
+#include "live_tty.h"
 
 /*
  * Here are some notes about overall TTY c/r design. At moment
@@ -1009,101 +1010,6 @@ static int receive_tty(struct tty_info *info, int *new_fd)
 	return 0;
 }
 
-static struct pstree_item *tty_owner(struct tty_info *info)
-{
-	struct fdinfo_list_entry *fle;
-
-	fle = file_master(&info->d);
-	return fle ? pstree_item_by_virt(fle->pid) : NULL;
-}
-
-static bool tty_same_session(struct tty_info *a, struct tty_info *b)
-{
-	struct pstree_item *oa, *ob;
-
-	oa = tty_owner(a);
-	ob = tty_owner(b);
-	return oa && ob && oa->sid == ob->sid;
-}
-
-/*
- * A CTTY is backed by a PTY slave of the same session. A live CTTY names its
- * session, so only the slave with that sid can back it; a hung-up CTTY has no
- * sid left and can use any unpaired slave of the session.
- */
-static bool tty_ctty_matches_slave(struct tty_info *ctty, struct tty_info *slave)
-{
-	if (ctty->tie->sid && slave->tie->sid != ctty->tie->sid)
-		return false;
-	return tty_same_session(ctty, slave);
-}
-
-static struct tty_info *tty_find_ctty_slave(struct tty_info *ctty)
-{
-	struct tty_info *info;
-
-	list_for_each_entry(info, &all_ttys, list) {
-		if (!is_pty(info->driver) || tty_is_master(info))
-			continue;
-		if (info->link)
-			continue;
-		if (tty_ctty_matches_slave(ctty, info))
-			return info;
-	}
-
-	return NULL;
-}
-
-/*
- * A CTTY whose PTY master is not in the checkpoint cannot be reopened by
- * path. Its fd is delivered by the task that restores the session's slave
- * instead, which also allows the two to live in different tasks.
- */
-static int tty_setup_ctty_from_slave(void)
-{
-	struct tty_info *info;
-
-	list_for_each_entry(info, &all_ttys, list) {
-		if (info->driver->type != TTY_TYPE__CTTY)
-			continue;
-		if (!tty_find_ctty_slave(info))
-			continue;
-		info->create = false;
-	}
-
-	return 0;
-}
-
-static int tty_serve_ctty(struct tty_info *slave, int slave_fd)
-{
-	struct tty_info *info;
-
-	list_for_each_entry(info, &all_ttys, list) {
-		int fd;
-
-		if (info->driver->type != TTY_TYPE__CTTY || info->create)
-			continue;
-		/* Only the slave picked at setup may serve the CTTY. */
-		if (tty_find_ctty_slave(info) != slave)
-			continue;
-
-		if (slave->inherit)
-			fd = dup(slave_fd);
-		else
-			fd = open_tty_reg(slave->reg_d, info->tfe->flags);
-		if (fd < 0)
-			return -1;
-
-		if (send_desc_to_peer(fd, &info->d)) {
-			close(fd);
-			return -1;
-		}
-		close(fd);
-	}
-
-	return 0;
-}
-
 static int pty_open_unpaired_slave(struct file_desc *d, struct tty_info *slave)
 {
 	struct reg_file_info *fake = NULL;
@@ -1216,7 +1122,7 @@ out:
 	if (pty_open_slaves(slave))
 		goto err;
 
-	if (tty_serve_ctty(slave, fd))
+	if (live_tty_serve_ctty(slave, fd))
 		goto err;
 
 	ret = fd;
@@ -1729,7 +1635,7 @@ static int tty_setup_slavery(void)
 			tty_show_pty_info("    `- sibling", peer);
 	}
 
-	if (tty_setup_ctty_from_slave())
+	if (live_tty_setup_ctty_from_slave())
 		return -1;
 
 	return tty_setup_orphan_slavery();
@@ -1760,7 +1666,8 @@ static int verify_info(TtyInfoEntry *tie, struct tty_driver *driver)
 	 */
 	if (term_opts_missing_any(tie)) {
 		if (__tty_is_master(driver)) {
-			if (driver->type != TTY_TYPE__CTTY || tie->sid || !term_opts_missing_all(tie)) {
+			if (!live_tty_hung_up_ctty_ok(driver->type, tie->sid,
+						       term_opts_missing_all(tie))) {
 				pr_err("Corrupted master peer %#x\n", tie->id);
 				return -1;
 			}
@@ -2616,3 +2523,5 @@ err:
 	close(dfd);
 	return exit_code;
 }
+
+#include "live_tty.c"
