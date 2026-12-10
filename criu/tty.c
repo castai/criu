@@ -1010,21 +1010,21 @@ static int receive_tty(struct tty_info *info, int *new_fd)
 }
 
 /*
- * Whether the given task holds a /dev/tty descriptor, i.e. it will need the
- * session's controlling terminal to be established before that fd is opened.
+ * Whether the task being restored has a /dev/tty descriptor. Its CTTY
+ * descriptor is restored from the session's slave, so the slave must stay
+ * openable until then.
  */
-static bool tty_task_has_ctty(struct pstree_item *task)
+static bool task_opens_dev_tty(void)
 {
-	struct tty_info *info;
+	struct fdinfo_list_entry *fle;
 
-	list_for_each_entry(info, &all_ttys, list) {
-		struct fdinfo_list_entry *fle;
+	list_for_each_entry(fle, &rsti(current)->fds, ps_list) {
+		struct tty_info *info;
 
-		if (info->driver->type != TTY_TYPE__CTTY)
+		if (fle->desc->ops->type != FD_TYPES__TTY)
 			continue;
-
-		fle = file_master(&info->d);
-		if (fle && fle->pid == vpid(task))
+		info = container_of(fle->desc, struct tty_info, d);
+		if (info->driver->type == TTY_TYPE__CTTY)
 			return true;
 	}
 
@@ -1112,31 +1112,6 @@ out:
 		goto err;
 
 	/*
-	 * A slave that was hung up or lost its master is recreated with a fake
-	 * master, so nothing has established the session's controlling terminal
-	 * yet. If this task also holds /dev/tty, the CTTY descriptor is restored
-	 * later by opening dev/tty, which fails with ENXIO while the session has
-	 * no controlling terminal. Establish it now, while the fake master is
-	 * still open.
-	 */
-	if (!slave->inherit && current->sid == vpid(current) && tty_task_has_ctty(current)) {
-		pr_info("Restoring controlling terminal %#x for session %d\n", slave->tfe->id, current->sid);
-		if (tty_set_sid(fd))
-			goto err;
-		if (slave->tie->pgrp && tty_set_prgp(fd, slave->tie->pgrp))
-			goto err;
-
-		/*
-		 * The CTTY descriptor is restored later by opening dev/tty.
-		 * Keep the fake master alive until then, otherwise closing it
-		 * hangs the terminal up and dev/tty can no longer be reopened.
-		 */
-		if (fdstore_add(master) < 0)
-			goto err;
-		close_safe(&master);
-	}
-
-	/*
 	 * If tty is migrated we need to set its group
 	 * to the parent group, because signals on key
 	 * presses are delivered to a group of terminal.
@@ -1167,6 +1142,19 @@ out:
 
 	if (pty_open_slaves(slave))
 		goto err;
+
+	/*
+	 * A task that also has dev/tty open restores that descriptor from this
+	 * slave once the fake master is gone. Keep the master in the fdstore
+	 * until the restore finishes so the pts device stays openable. No
+	 * session is attached, so closing it later does not signal the resumed
+	 * workload.
+	 */
+	if (!slave->inherit && master >= 0 && task_opens_dev_tty()) {
+		if (fdstore_add(master) < 0)
+			goto err;
+		close_safe(&master);
+	}
 
 	ret = fd;
 	fd = -1;
@@ -1216,11 +1204,65 @@ err:
 	return -1;
 }
 
+/*
+ * Find the PTY slave of the current task whose master is not in the
+ * checkpoint. Such a terminal cannot be reattached on restore, so a CTTY
+ * descriptor that points at it is restored from the slave itself.
+ */
+static struct tty_info *tty_find_unpaired_slave(struct tty_info *ctty)
+{
+	struct tty_info *info, *candidate = NULL;
+
+	list_for_each_entry(info, &all_ttys, list) {
+		struct fdinfo_list_entry *fle;
+
+		if (!is_pty(info->driver) || tty_is_master(info))
+			continue;
+		if (info->link)
+			continue;
+
+		fle = file_master(&info->d);
+		if (!fle || fle->pid != vpid(current))
+			continue;
+
+		/*
+		 * A live CTTY names its session, so only that slave can back it.
+		 * A hung-up CTTY has no sid left; fall back to the task's first
+		 * unpaired slave.
+		 */
+		if (ctty->tie->sid) {
+			if (info->tie->sid == ctty->tie->sid)
+				return info;
+			continue;
+		}
+
+		if (!candidate)
+			candidate = info;
+	}
+
+	return candidate;
+}
+
 static int open_simple_tty(struct tty_info *info)
 {
+	struct tty_info *slave;
 	int fd = -1;
 
 	fd = open_tty_reg(info->reg_d, info->tfe->flags);
+	if (fd < 0 && info->driver->type == TTY_TYPE__CTTY && errno == ENXIO) {
+		/*
+		 * The session has no controlling terminal to reopen: its PTY
+		 * master is not in the checkpoint. Restore dev/tty from the
+		 * session's slave instead. They are the same terminal, and
+		 * reattaching the session would make closing the fake master
+		 * later hang the terminal up and signal the resumed workload.
+		 */
+		slave = tty_find_unpaired_slave(info);
+		if (slave) {
+			pr_info("Restoring dev/tty %#x from unpaired slave %#x\n", info->tfe->id, slave->tfe->id);
+			fd = open_tty_reg(slave->reg_d, info->tfe->flags);
+		}
+	}
 	if (fd < 0) {
 		pr_err("Can't open tty %s %#x\n", info->driver->name, info->tfe->id);
 		return -1;
@@ -1699,30 +1741,23 @@ static int verify_termios(u32 id, TermiosEntry *e)
 static int verify_info(TtyInfoEntry *tie, struct tty_driver *driver)
 {
 	/*
-	 * Master peer must have all parameters present,
-	 * while slave peer must have either all parameters present
-	 * or don't have them at all.
+	 * Master peer must have all parameters present, while slave peer must
+	 * have either all parameters present or none of them. A controlling
+	 * terminal hung up at dump time is the only master-shaped entry allowed
+	 * to have none: it is restored from the session's slave.
 	 */
 	if (term_opts_missing_any(tie)) {
 		if (__tty_is_master(driver)) {
-			/*
-			 * A controlling terminal hung up at dump time has no
-			 * parameters left. It is not a damaged PTY peer: the
-			 * session's tty is recreated from the slave peer or with
-			 * a fake master, and dev/tty is reopened against it.
-			 */
-			if (driver->type == TTY_TYPE__CTTY)
-				goto check_termios;
-
-			pr_err("Corrupted master peer %#x\n", tie->id);
-			return -1;
+			if (driver->type != TTY_TYPE__CTTY || tie->sid || !term_opts_missing_all(tie)) {
+				pr_err("Corrupted master peer %#x\n", tie->id);
+				return -1;
+			}
 		} else if (!term_opts_missing_all(tie)) {
 			pr_err("Corrupted slave peer %#x\n", tie->id);
 			return -1;
 		}
 	}
 
-check_termios:
 	if (verify_termios(tie->id, tie->termios_locked) || verify_termios(tie->id, tie->termios))
 		return -1;
 

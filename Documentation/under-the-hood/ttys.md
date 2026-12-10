@@ -25,10 +25,16 @@ To ensure each PTY is restored with its original index, CRIU employs a specializ
 
 ## Restoration Workflow
 
-1.  **Master Peer Reconstruction**: A designated process recreates the master PTY using the sequential opening strategy.
+1.  **Master Peer Reconstruction**: If the master is present in the checkpoint, a designated process recreates it using the sequential opening strategy.
 2.  **Slave Peer Attachment**: Slave processes open the corresponding `/dev/pts/N` devices. Because the master was created with the correct index, these slaves automatically link to the correct peer.
 3.  **State Application**: Termios, window sizes, and device ownership are applied to the newly opened descriptors.
 4.  **Controlling Terminal Re-binding**: CRIU re-establishes the relationship between each process and its controlling terminal using the `TIOCSCTTY` ioctl.
+
+### Terminals whose master is not in the checkpoint
+
+A slave can be dumped without its master, for example for an exec session whose master is held outside the container. The kernel reports `EIO` for `TCGETS`, `TIOCGSID` and `TIOCGPGRP` on such a pair-less pty, so the image carries no termios, sid or pgrp for the slave and the `/dev/tty` descriptor that points at it.
+
+On restore the slave is recreated with a fake master and stays hung up. A `/dev/tty` descriptor is restored from the session's slave instead of `dev/tty`, because they refer to the same terminal. CRIU does not re-attach the session: the terminal is already gone, and re-binding it would make dropping the fake master at the end of the restore hang it up and signal the resumed workload. A fully hung-up `TTY_TYPE__CTTY` entry is accepted at image collection for the same reason. The fallback only applies when the unpaired slave belongs to the same task as the `/dev/tty` descriptor.
 
 ## Current Limitations
 

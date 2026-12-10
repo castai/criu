@@ -198,6 +198,7 @@ TST_NOFILE	:=				\
 		tty04				\
 		tty05				\
 		tty06				\
+		tty07				\
 		poll				\
 		mountpoints			\
 		netns				\

@@ -1,6 +1,6 @@
 /*
  * tty06 - A PTY slave without a restorable master plus an open /dev/tty
- *         must survive C/R.
+ *         must survive C/R with the default SIGHUP action.
  *
  * Reproduces the restore failure seen when a container has a controlling
  * terminal whose PTY master is not part of the checkpoint (e.g. an exec
@@ -13,22 +13,23 @@
  *   Error (criu/cr-restore.c): Restoring FAILED.
  *
  * Setup:
- *   1. Parent opens /dev/ptmx (PTY master) and forks a child.
- *   2. Child calls setsid(), opens the PTY slave, TIOCSCTTY, then opens
- *      /dev/tty (TTY_TYPE__CTTY) and ignores SIGHUP.
- *   3. Parent closes the master before C/R. The slave is now pair-less:
- *      the kernel returns EIO for the get ioctls, so CRIU dumps a hung-up
- *      peer with no termios.
- *   4. With --shell-job (see tty06.desc) dump accepts the peer. On restore
- *      the slave is recreated with a fake master, but nothing establishes a
- *      controlling terminal for the session, so the CTTY descriptor is
- *      rejected ("Corrupted master peer") or its dev/tty open fails with
- *      ENXIO.
+ *   1. Parent opens /dev/ptmx (PTY master).
+ *   2. Child calls setsid(), ignores SIGHUP, opens the slave, TIOCSCTTY,
+ *      then /dev/tty (TTY_TYPE__CTTY).
+ *   3. Parent closes the master. That hangs the pty up and signals the
+ *      ignored SIGHUP; TCGETS, TIOCGSID and TIOCGPGRP now return EIO, so
+ *      CRIU dumps the slave and the CTTY without termios, sid or pgrp.
+ *   4. The child then resets SIGHUP to the default action before the
+ *      checkpoint, so both the image and the restore carry SIG_DFL.
+ *   5. On restore the slave is recreated with a fake master and the CTTY
+ *      descriptor is restored from that slave. Nothing re-attaches the
+ *      session: doing so would hang the terminal up and signal the leader
+ *      when the fake master is dropped. The leader must survive, which it
+ *      can only do if the restore generates no SIGHUP.
  *
- * After restore the child checks that the restored /dev/tty fd is still
- * valid. CRIU drops the fake master when the restore finishes, so the
- * terminal stays hung up, but the restore itself only succeeds if the
- * session's controlling terminal was established.
+ * The test does not pass --shell-job: dump accepts a hung peer without it,
+ * and the restore must not depend on CRIU inheriting a terminal from its
+ * own stdin.
  */
 
 #define _XOPEN_SOURCE 500
@@ -38,6 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -46,14 +48,16 @@
 
 #include "zdtmtst.h"
 
-const char *test_doc	= "PTY slave without master + /dev/tty: restore must establish the ctty";
+const char *test_doc	= "PTY slave without master + /dev/tty: restore must not signal the leader";
 const char *test_author	= "CAST AI";
 
 int main(int argc, char **argv)
 {
-	int fdm, fds, tty_fd;
+	int fdm, fds, tty_fd, reopen_fd;
+	int sv[2];
 	char slavename[64];
 	char *slave;
+	char c;
 	task_waiter_t ready, wake;
 	pid_t pid;
 	int status;
@@ -83,6 +87,12 @@ int main(int argc, char **argv)
 	strncpy(slavename, slave, sizeof(slavename) - 1);
 	slavename[sizeof(slavename) - 1] = '\0';
 
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) {
+		pr_perror("socketpair");
+		close(fdm);
+		return 1;
+	}
+
 	pid = test_fork();
 	if (pid < 0) {
 		pr_perror("test_fork");
@@ -91,16 +101,19 @@ int main(int argc, char **argv)
 	}
 
 	if (pid == 0) {
-		/* ---- child ---- */
 		close(fdm);
-
-		/* The master goes away before C/R: ignore the hangup. */
-		signal(SIGHUP, SIG_IGN);
+		close(sv[0]);
 
 		if (setsid() == -1) {
 			pr_perror("child: setsid");
 			exit(1);
 		}
+
+		/*
+		 * Survive the deliberate dump-time hangup; the action goes back
+		 * to the default before the checkpoint.
+		 */
+		signal(SIGHUP, SIG_IGN);
 
 		fds = open(slavename, O_RDWR);
 		if (fds == -1) {
@@ -120,43 +133,59 @@ int main(int argc, char **argv)
 		}
 
 		task_waiter_complete(&ready, 1);
+
+		/* The parent answers after closing the master. */
+		if (read(sv[1], &c, 1) != 1) {
+			pr_perror("child: wait for hangup");
+			exit(1);
+		}
+		signal(SIGHUP, SIG_DFL);
+		if (write(sv[1], "a", 1) != 1) {
+			pr_perror("child: ack");
+			exit(1);
+		}
+
 		task_waiter_wait4(&wake, 2);
 
-		/*
-		 * The restore itself proves the ctty was established: the CTTY
-		 * descriptor is restored by opening dev/tty, which fails with
-		 * ENXIO while the session has no controlling terminal. Keep the
-		 * restored fd valid across the end of the restore.
-		 */
+		/* The restored /dev/tty descriptor must still be open. */
 		if (fcntl(tty_fd, F_GETFD) < 0) {
 			pr_perror("child: restored /dev/tty fd is invalid");
 			exit(2);
 		}
 
 		/*
-		 * Reopening dev/tty needs a live master. CRIU drops the fake
-		 * master when the restore finishes, and the workload terminal is
-		 * hung up if its master was not checkpointed, so ENXIO here is
-		 * expected; any other failure is not.
+		 * The terminal was hung up at dump, so a fresh /dev/tty open
+		 * can only fail with ENXIO; anything else means the restore
+		 * left the session broken.
 		 */
-		tty_fd = open("/dev/tty", O_RDWR);
-		if (tty_fd >= 0)
-			close(tty_fd);
+		errno = 0;
+		reopen_fd = open("/dev/tty", O_RDWR);
+		if (reopen_fd >= 0)
+			close(reopen_fd);
+		else if (errno != ENXIO) {
+			pr_perror("child: unexpected /dev/tty open failure");
+			exit(2);
+		}
 
 		close(tty_fd);
 		close(fds);
+		close(sv[1]);
 		exit(0);
 	}
 
-	/* ---- parent ---- */
+	close(sv[1]);
 
 	task_waiter_wait4(&ready, 1);
 
 	/*
-	 * Hang up the PTY: the child keeps the slave and /dev/tty open, but
-	 * the kernel now reports EIO for the get ioctls on the pair-less pty.
+	 * Hang up the PTY, then let the child switch SIGHUP back to SIG_DFL.
+	 * The hangup signal is generated while it is still ignored.
 	 */
 	close(fdm);
+	if (write(sv[0], "g", 1) != 1 || read(sv[0], &c, 1) != 1) {
+		pr_perror("parent: hangup handshake");
+		return 1;
+	}
 
 	test_daemon();
 	test_waitsig();
@@ -169,7 +198,7 @@ int main(int argc, char **argv)
 	}
 
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-		fail("child did not restore the controlling terminal (status %d)", status);
+		fail("child did not restore the /dev/tty descriptor (status %d)", status);
 		return 1;
 	}
 
