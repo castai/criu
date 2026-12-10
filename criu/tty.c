@@ -1009,26 +1009,99 @@ static int receive_tty(struct tty_info *info, int *new_fd)
 	return 0;
 }
 
-/*
- * Whether the task being restored has a /dev/tty descriptor. Its CTTY
- * descriptor is restored from the session's slave, so the slave must stay
- * openable until then.
- */
-static bool task_opens_dev_tty(void)
+static struct pstree_item *tty_owner(struct tty_info *info)
 {
 	struct fdinfo_list_entry *fle;
 
-	list_for_each_entry(fle, &rsti(current)->fds, ps_list) {
-		struct tty_info *info;
+	fle = file_master(&info->d);
+	return fle ? pstree_item_by_virt(fle->pid) : NULL;
+}
 
-		if (fle->desc->ops->type != FD_TYPES__TTY)
+static bool tty_same_session(struct tty_info *a, struct tty_info *b)
+{
+	struct pstree_item *oa, *ob;
+
+	oa = tty_owner(a);
+	ob = tty_owner(b);
+	return oa && ob && oa->sid == ob->sid;
+}
+
+/*
+ * A CTTY is backed by a PTY slave of the same session. A live CTTY names its
+ * session, so only the slave with that sid can back it; a hung-up CTTY has no
+ * sid left and can use any unpaired slave of the session.
+ */
+static bool tty_ctty_matches_slave(struct tty_info *ctty, struct tty_info *slave)
+{
+	if (ctty->tie->sid && slave->tie->sid != ctty->tie->sid)
+		return false;
+	return tty_same_session(ctty, slave);
+}
+
+static struct tty_info *tty_find_ctty_slave(struct tty_info *ctty)
+{
+	struct tty_info *info;
+
+	list_for_each_entry(info, &all_ttys, list) {
+		if (!is_pty(info->driver) || tty_is_master(info))
 			continue;
-		info = container_of(fle->desc, struct tty_info, d);
-		if (info->driver->type == TTY_TYPE__CTTY)
-			return true;
+		if (info->link)
+			continue;
+		if (tty_ctty_matches_slave(ctty, info))
+			return info;
 	}
 
-	return false;
+	return NULL;
+}
+
+/*
+ * A CTTY whose PTY master is not in the checkpoint cannot be reopened by
+ * path. Its fd is delivered by the task that restores the session's slave
+ * instead, which also allows the two to live in different tasks.
+ */
+static int tty_setup_ctty_from_slave(void)
+{
+	struct tty_info *info;
+
+	list_for_each_entry(info, &all_ttys, list) {
+		if (info->driver->type != TTY_TYPE__CTTY)
+			continue;
+		if (!tty_find_ctty_slave(info))
+			continue;
+		info->create = false;
+	}
+
+	return 0;
+}
+
+static int tty_serve_ctty(struct tty_info *slave, int slave_fd)
+{
+	struct tty_info *info;
+
+	list_for_each_entry(info, &all_ttys, list) {
+		int fd;
+
+		if (info->driver->type != TTY_TYPE__CTTY || info->create)
+			continue;
+		/* Only the slave picked at setup may serve the CTTY. */
+		if (tty_find_ctty_slave(info) != slave)
+			continue;
+
+		if (slave->inherit)
+			fd = dup(slave_fd);
+		else
+			fd = open_tty_reg(slave->reg_d, info->tfe->flags);
+		if (fd < 0)
+			return -1;
+
+		if (send_desc_to_peer(fd, &info->d)) {
+			close(fd);
+			return -1;
+		}
+		close(fd);
+	}
+
+	return 0;
 }
 
 static int pty_open_unpaired_slave(struct file_desc *d, struct tty_info *slave)
@@ -1143,18 +1216,8 @@ out:
 	if (pty_open_slaves(slave))
 		goto err;
 
-	/*
-	 * A task that also has dev/tty open restores that descriptor from this
-	 * slave once the fake master is gone. Keep the master in the fdstore
-	 * until the restore finishes so the pts device stays openable. No
-	 * session is attached, so closing it later does not signal the resumed
-	 * workload.
-	 */
-	if (!slave->inherit && master >= 0 && task_opens_dev_tty()) {
-		if (fdstore_add(master) < 0)
-			goto err;
-		close_safe(&master);
-	}
+	if (tty_serve_ctty(slave, fd))
+		goto err;
 
 	ret = fd;
 	fd = -1;
@@ -1204,65 +1267,11 @@ err:
 	return -1;
 }
 
-/*
- * Find the PTY slave of the current task whose master is not in the
- * checkpoint. Such a terminal cannot be reattached on restore, so a CTTY
- * descriptor that points at it is restored from the slave itself.
- */
-static struct tty_info *tty_find_unpaired_slave(struct tty_info *ctty)
-{
-	struct tty_info *info, *candidate = NULL;
-
-	list_for_each_entry(info, &all_ttys, list) {
-		struct fdinfo_list_entry *fle;
-
-		if (!is_pty(info->driver) || tty_is_master(info))
-			continue;
-		if (info->link)
-			continue;
-
-		fle = file_master(&info->d);
-		if (!fle || fle->pid != vpid(current))
-			continue;
-
-		/*
-		 * A live CTTY names its session, so only that slave can back it.
-		 * A hung-up CTTY has no sid left; fall back to the task's first
-		 * unpaired slave.
-		 */
-		if (ctty->tie->sid) {
-			if (info->tie->sid == ctty->tie->sid)
-				return info;
-			continue;
-		}
-
-		if (!candidate)
-			candidate = info;
-	}
-
-	return candidate;
-}
-
 static int open_simple_tty(struct tty_info *info)
 {
-	struct tty_info *slave;
 	int fd = -1;
 
 	fd = open_tty_reg(info->reg_d, info->tfe->flags);
-	if (fd < 0 && info->driver->type == TTY_TYPE__CTTY && errno == ENXIO) {
-		/*
-		 * The session has no controlling terminal to reopen: its PTY
-		 * master is not in the checkpoint. Restore dev/tty from the
-		 * session's slave instead. They are the same terminal, and
-		 * reattaching the session would make closing the fake master
-		 * later hang the terminal up and signal the resumed workload.
-		 */
-		slave = tty_find_unpaired_slave(info);
-		if (slave) {
-			pr_info("Restoring dev/tty %#x from unpaired slave %#x\n", info->tfe->id, slave->tfe->id);
-			fd = open_tty_reg(slave->reg_d, info->tfe->flags);
-		}
-	}
 	if (fd < 0) {
 		pr_err("Can't open tty %s %#x\n", info->driver->name, info->tfe->id);
 		return -1;
@@ -1719,6 +1728,9 @@ static int tty_setup_slavery(void)
 		list_for_each_entry(peer, &info->sibling, sibling)
 			tty_show_pty_info("    `- sibling", peer);
 	}
+
+	if (tty_setup_ctty_from_slave())
+		return -1;
 
 	return tty_setup_orphan_slavery();
 }

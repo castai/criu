@@ -34,7 +34,7 @@ To ensure each PTY is restored with its original index, CRIU employs a specializ
 
 A slave can be dumped without its master, for example for an exec session whose master is held outside the container. The kernel reports `EIO` for `TCGETS`, `TIOCGSID` and `TIOCGPGRP` on such a pair-less pty, so the image carries no termios, sid or pgrp for the slave and the `/dev/tty` descriptor that points at it.
 
-On restore the slave is recreated with a fake master and stays hung up. A `/dev/tty` descriptor is restored from the session's slave instead of `dev/tty`, because they refer to the same terminal. CRIU does not re-attach the session: the terminal is already gone, and re-binding it would make dropping the fake master at the end of the restore hang it up and signal the resumed workload. A fully hung-up `TTY_TYPE__CTTY` entry is accepted at image collection for the same reason. The fallback only applies when the unpaired slave belongs to the same task as the `/dev/tty` descriptor.
+On restore the slave is recreated with a fake master and stays hung up. A `/dev/tty` descriptor is restored from the session's slave instead of `dev/tty`: the task that holds the slave opens the terminal and sends the descriptor to the task that has `/dev/tty` open, so the two may live in different tasks. CRIU does not re-attach the session: the terminal is already gone, and re-binding it would make dropping the fake master at the end of the restore hang it up and signal the resumed workload. A fully hung-up `TTY_TYPE__CTTY` entry is accepted at image collection for the same reason.
 
 ## Current Limitations
 
