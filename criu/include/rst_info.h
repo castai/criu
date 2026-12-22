@@ -83,6 +83,10 @@ struct rst_info {
 	 */
 	bool has_old_seccomp_filter;
 
+	/* Live: the dumped euid of the task. CRIU creates its inotify instances under it. */
+	bool has_inotify_euid;
+	uid_t inotify_euid;
+
 	struct rst_rseq *rseqe;
 
 	futex_t shstk_enable;

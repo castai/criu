@@ -455,6 +455,9 @@ TST_DIR		=				\
 		inotify02			\
 		inotify04			\
 		inotify_irmap_many		\
+		inotify_owner_charge		\
+		inotify_owner_proc		\
+		inotify_raise_watches		\
 		cgroup00			\
 		rmdir_open			\
 		cgroup01			\
@@ -544,7 +547,7 @@ TST_STATE	=				\
 		conntracks			\
 		route_rules			\
 
-AUX_SRC	= get_smaps_bits.c ofd_file_locks.c
+AUX_SRC	= get_smaps_bits.c ofd_file_locks.c inotify_euid.c
 
 SRC	= $(TST:%=%.c) $(AUX_SRC)
 OBJ	= $(SRC:%.c=%.o)
@@ -652,6 +655,9 @@ $(TST):	| $(LIB)
 aio00:			LDLIBS += -laio
 different_creds:	LDLIBS += -lcap
 file_locks06 file_locks07 file_locks08:	ofd_file_locks.o
+inotify_owner_charge:	inotify_euid.o
+inotify_owner_proc:	inotify_euid.o
+inotify_raise_watches:	inotify_euid.o
 fpu03:			CFLAGS += -pthread -D ZDTM_FPU00_RUN_IN_THREAD
 fpu03:			LDFLAGS += -pthread
 futex:			CFLAGS += -pthread
