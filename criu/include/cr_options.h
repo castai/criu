@@ -197,6 +197,8 @@ struct cr_options {
 	bool overlayfs;
 	int ghost_fiemap;
 	size_t ghost_limit;
+	/* Live: on restore, raise fs.inotify.max_user_watches when an inotify watch fails with ENOSPC */
+	int live_inotify_raise_watches;
 	struct list_head irmap_scan_paths;
 	bool lsm_supplied;
 	char *lsm_profile;

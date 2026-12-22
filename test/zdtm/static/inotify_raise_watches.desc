@@ -1,0 +1,1 @@
+{'flavor': 'ns', 'flags': 'suid excl', 'ropts': '--live-inotify-raise-watches'}

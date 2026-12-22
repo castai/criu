@@ -719,6 +719,8 @@ static int restore_one_alive_task(int pid, CoreEntry *core)
 
 	memzero(ta, args_len);
 
+	live_inotify_save_dumped_euid(core);
+
 	if (prepare_fds(current))
 		return -1;
 

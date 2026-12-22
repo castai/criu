@@ -25,6 +25,10 @@ enum faults {
 	FI_COMPEL_INTERRUPT_ONLY_MODE = 137,
 	FI_PLUGIN_CUDA_FORCE_ENABLE = 138,
 	FI_CGROUP2_NO_ROOT_MOUNT = 139,
+	/* CLM/Live: the euid switch of live_inotify.c fails */
+	FI_LIVE_INOTIFY_NO_SETUID = 201,
+	/* CLM/Live: the first inotify watch of a task fails with ENOSPC, see live_inotify_add_watch() */
+	FI_LIVE_INOTIFY_ENOSPC = 202,
 	FI_MAX,
 };
 
