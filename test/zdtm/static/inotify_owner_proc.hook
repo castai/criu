@@ -1,0 +1,29 @@
+#!/bin/bash
+
+# Checks in the restore log how CRIU created the two inotify instances of the test:
+# - in a restored user namespace: without an euid switch
+# - with fault 201: the switch fails, and CRIU uses its own euid
+# - otherwise: under euid 1000
+# zdtm does not tell a hook about --fault, so criu-fault.sh sets CRIU_FAULT too.
+
+[ "$1" = "--post-restore" ] || exit 0
+
+log=$(ls -v "$ZDTM_IMG_DIR"/*/restore.log | tail -n 1)
+switched=$(grep -c "Created inotify .* under euid 1000" "$log")
+failed=$(grep -c "Can't switch to euid 1000" "$log")
+
+if [ "$(readlink /proc/self/ns/user)" != "$(readlink "/proc/$ZDTM_TEST_PID/ns/user")" ]; then
+	want="0 switched, 0 failed"
+elif [ "$CRIU_FAULT" = 201 ]; then
+	want="0 switched, 2 failed"
+else
+	want="2 switched, 0 failed"
+fi
+
+got="$switched switched, $failed failed"
+if [ "$got" != "$want" ]; then
+	echo "inotify euid switches in $log: $got, expected $want"
+	exit 1
+fi
+
+exit 0

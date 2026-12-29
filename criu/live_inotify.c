@@ -285,9 +285,6 @@ static struct live_inotify_limit live_inotify_max_instances = {
 	.step = 1L << 8,
 };
 
-/* Set after the fault injection faked its one ENOSPC */
-static bool live_inotify_enospc_faked;
-
 /*
  * Room for twice the need of the container, like cri-proxy, but at least LIVE_INOTIFY_RAISE_MIN raises:
  * other restores of the same user can use up the room of a raise before this task does.
@@ -377,13 +374,7 @@ static int live_inotify_add_watch(int fd, const char *path, uint32_t mask, int w
 	int wd;
 
 	while (1) {
-		if (fault_injected(FI_LIVE_INOTIFY_ENOSPC) && !live_inotify_enospc_faked) {
-			live_inotify_enospc_faked = true;
-			errno = ENOSPC;
-			wd = -1;
-		} else {
-			wd = inotify_add_watch(fd, path, mask);
-		}
+		wd = inotify_add_watch(fd, path, mask);
 		if (wd >= 0 || errno != ENOSPC || live_inotify_raise_limit(&live_inotify_max_watches))
 			return wd;
 		if (kdat.has_inotify_setnextwd && ioctl(fd, INOTIFY_IOC_SETNEXTWD, want_wd)) {

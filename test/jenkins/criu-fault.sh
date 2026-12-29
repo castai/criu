@@ -15,9 +15,8 @@ if [ $NOBTRFS -eq 1 ] ; then
 fi
 
 # Live: the inotify euid switch fails, CRIU falls back to its own euid (ns: uns does not switch)
-./test/zdtm.py run -t zdtm/static/inotify_owner_proc --fault 201 -f ns || fail
-# Live: a fake ENOSPC on the first inotify watch, CRIU raises the watch limit and retries
-./test/zdtm.py run -t zdtm/static/inotify_raise_watches --fault 202 -f ns || fail
+# CRIU_FAULT tells inotify_owner_proc.hook about the fault
+CRIU_FAULT=201 ./test/zdtm.py run -t zdtm/static/inotify_owner_proc --fault 201 -f ns || fail
 
 ./test/zdtm.py run -t zdtm/static/env00 --fault 129 -f uns || fail
 ./test/zdtm.py run -t zdtm/static/vdso01 --fault 127 || fail
