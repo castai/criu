@@ -1,0 +1,31 @@
+#!/bin/bash
+
+# Holds the host instance limit below the 2100 instances of the test during the restore,
+# so that the kernel returns EMFILE.
+# zdtm runs --clean after a failed restore too, so the old limit always comes back.
+
+limit=/proc/sys/fs/inotify/max_user_instances
+saved="$(readlink -f "$0").saved"
+low=5
+# 9 raises: the first limit that has room for 2100 instances
+raised=$((low + 9 * (1 << 8)))
+
+case "$1" in
+--pre-restore)
+	[ -f "$saved" ] || cat "$limit" > "$saved" || exit 1
+	echo "$low" > "$limit" || exit 1
+	;;
+--post-restore)
+	now=$(cat "$limit")
+	if [ "$now" != "$raised" ]; then
+		echo "$limit is $now after the restore, expected $raised"
+		exit 1
+	fi
+	;;
+--clean)
+	[ -f "$saved" ] || exit 0
+	cat "$saved" > "$limit" && rm -f "$saved" || exit 1
+	;;
+esac
+
+exit 0

@@ -30,20 +30,25 @@ Limits:
   gets another payer than before the dump.
 - **Old images:** credentials in a separate image give no dumped euid. CRIU then uses its own euid.
 - **Fanotify:** groups stay with CRIU's credentials, because `fanotify_init()` needs `CAP_SYS_ADMIN` for some flags.
-- **Instances:** a full instance counter fails `inotify_init1()` with `EMFILE`.
-  CRIU does not raise `max_user_instances`.
+- **Full counters:** when the dumped user is at its limit on the node, the restore fails,
+  also when root has room. CRIU does not charge root instead. The option below raises the limits.
 
-## Raise of the watch limit (`--live-inotify-raise-watches`)
+## Raise of the limits (`--live-inotify-raise-limits`)
 
-With this option, a restore that gets `ENOSPC` from `inotify_add_watch()` adds 2^18 to `fs.inotify.max_user_watches`,
-then retries the watch.
-The kernel exports no per-user usage, so CRIU reacts to the `ENOSPC` and does not compute a need.
-CRIU writes through its own `/proc` fd, at most 8 times per restored process, and never above `INT_MAX`.
-The limit applies to every user of the node and stays until the node restarts.
+With this option, CRIU raises a limit and retries the call:
+- `ENOSPC` from `inotify_add_watch()` adds 2^18 to `fs.inotify.max_user_watches`.
+- `EMFILE` from `inotify_init1()` adds 2^8 to `fs.inotify.max_user_instances`.
+
+The kernel exports no per-user usage, so CRIU reacts to the error and does not compute a need.
+CRIU writes through its own `/proc` fd, and never above `INT_MAX`.
+Each restored process raises a limit at most `max(8, roundup(2 * need / step))` times.
+`need` is the number of watches or instances in the images of the container. A shared instance counts once.
+The limits apply to every user of the node and stay until the node restarts.
 
 CRIU writes only a higher value than it read.
 Another writer (for example cri-proxy of castai/live) can write between the read and the write,
 and CRIU then overwrites that raise.
 The write needs euid 0 of the initial user namespace.
 In a restored user namespace whose root does not map to host uid 0, the write fails, and CRIU does not raise.
-CRIU logs each raise at warning level: `Raised fs.inotify.max_user_watches from <old> to <new> after ENOSPC`.
+CRIU logs each raise at warning level: `Raised fs.inotify.max_user_watches from <old> to <new> after ENOSPC`,
+or `Raised fs.inotify.max_user_instances from <old> to <new> after EMFILE`.

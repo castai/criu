@@ -839,7 +839,7 @@ static int restore_one_inotify(int inotify_fd, uint32_t inotify_id, struct fsnot
 	while (1) {
 		int wd;
 
-		wd = live_inotify_add_watch(inotify_fd, path, mask);
+		wd = live_inotify_add_watch(inotify_fd, path, mask, iwe->wd);
 		if (wd < 0) {
 			pr_perror("Can't add inotify watch for fd %d wd %#x (dev %#x ino %#" PRIx64
 				  " mask %#x, instance euid %u%s)",
@@ -1072,6 +1072,7 @@ static int __collect_inotify_mark(struct fsnotify_file_info *p, struct fsnotify_
 	list_add_tail(&mark->list, &m->list);
 	mark->prep.actor = inotify_resolve_remap;
 	add_post_prepare_cb(&mark->prep);
+	live_inotify_max_watches.need++;
 	return 0;
 }
 
@@ -1092,6 +1093,7 @@ static int collect_one_inotify(void *o, ProtobufCMessage *msg, struct cr_img *im
 
 	info->ife = pb_msg(msg, InotifyFileEntry);
 	INIT_LIST_HEAD(&info->marks);
+	live_inotify_max_instances.need++;
 	pr_info("Collected id %#08x flags %#08x\n", info->ife->id, info->ife->flags);
 
 	for (i = 0; i < info->ife->n_wd; i++) {

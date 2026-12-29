@@ -1,0 +1,29 @@
+#!/bin/bash
+
+# Holds the host watch limit below the 100 watches of the test during the restore, so that the kernel returns ENOSPC.
+# zdtm runs --clean after a failed restore too, so the old limit always comes back.
+
+limit=/proc/sys/fs/inotify/max_user_watches
+saved="$(readlink -f "$0").saved"
+low=50
+raised=$((low + (1 << 18)))
+
+case "$1" in
+--pre-restore)
+	[ -f "$saved" ] || cat "$limit" > "$saved" || exit 1
+	echo "$low" > "$limit" || exit 1
+	;;
+--post-restore)
+	now=$(cat "$limit")
+	if [ "$now" != "$raised" ]; then
+		echo "$limit is $now after the restore, expected $raised"
+		exit 1
+	fi
+	;;
+--clean)
+	[ -f "$saved" ] || exit 0
+	cat "$saved" > "$limit" && rm -f "$saved" || exit 1
+	;;
+esac
+
+exit 0

@@ -5,8 +5,9 @@
  *    The kernel then charges the instance and its watches to the same user as before the dump.
  *    See the comment above live_inotify_save_dumped_euid().
  *
- * 2. With --live-inotify-raise-watches, CRIU raises fs.inotify.max_user_watches when a watch fails with ENOSPC.
- *    See the comment above live_inotify_raise_watches().
+ * 2. With --live-inotify-raise-limits, CRIU raises fs.inotify.max_user_watches when a watch fails with ENOSPC,
+ *    and fs.inotify.max_user_instances when an instance fails with EMFILE.
+ *    See the comment above live_inotify_raise_limit().
  *
  * 3. CRIU arms inotify watches on ghost files again after ghost cleanup.
  *
@@ -203,8 +204,11 @@ static int live_inotify_setresuid(uid_t euid)
 #endif
 }
 
-/* inotify_init1() under the dumped euid of the task, see the comment above. */
-static int live_inotify_init1(InotifyFileEntry *ife)
+/*
+ * One inotify_init1() under the dumped euid of the task, see the comment above live_inotify_save_dumped_euid().
+ * Returns -1 with the errno of the failed call.
+ */
+static int live_inotify_try_init1(InotifyFileEntry *ife)
 {
 	uid_t euid = live_inotify_euid(), own = geteuid();
 	bool switched = false;
@@ -238,8 +242,6 @@ static int live_inotify_init1(InotifyFileEntry *ife)
 
 	if (fd < 0) {
 		errno = err;
-		pr_perror("Can't create inotify fd for id %#08x (flags %#x, euid %u%s)", ife->id, ife->flags, euid,
-			  live_inotify_euid_note());
 		return -1;
 	}
 	if (switched)
@@ -248,67 +250,100 @@ static int live_inotify_init1(InotifyFileEntry *ife)
 }
 
 /*
- * Live-migration: --live-inotify-raise-watches.
+ * Live-migration: --live-inotify-raise-limits.
  * A watch fails with ENOSPC when a counter of the instance's user reaches fs.inotify.max_user_watches.
- * That limit belongs to the initial user namespace and applies to every user of the node.
- * The kernel does not show how much of a counter is in use, so CRIU reacts to the ENOSPC, not to a computed need:
- * it raises the limit by LIVE_INOTIFY_RAISE_STEP through its own /proc and retries the watch.
- * CRIU never lowers the limit. cri-proxy may write the same file before the restore, and both only raise it.
- * A write between the read and the write of the other writer can still be lost.
+ * inotify_init1() fails with EMFILE when a counter of the caller's user reaches fs.inotify.max_user_instances.
+ * Both limits belong to the initial user namespace and apply to every user of the node.
+ * The kernel does not show how much of a counter is in use, so CRIU reacts to the error, not to a computed need:
+ * it raises the limit by one step through its own /proc and retries the call.
+ * CRIU writes only a higher value than it read. cri-proxy may write the same files before the restore.
+ * A write of another writer between the read and the write can still be lost.
  */
-#define LIVE_INOTIFY_RAISE_STEP (1L << 18)
-#define LIVE_INOTIFY_RAISE_MAX	8
+#define LIVE_INOTIFY_RAISE_MIN 8
 
-/* The raises of this task, at most LIVE_INOTIFY_RAISE_MAX */
-static unsigned int live_inotify_raises;
+struct live_inotify_limit {
+	const char *name;
+	/* Relative to /proc */
+	const char *path;
+	long step;
+	/* What the whole container restores. Counted when CRIU reads the images, before it forks the tasks. */
+	unsigned long need;
+	/* The raises of this task, at most live_inotify_max_raises() */
+	unsigned long raises;
+};
+
+static struct live_inotify_limit live_inotify_max_watches = {
+	.name = "fs.inotify.max_user_watches",
+	.path = "sys/fs/inotify/max_user_watches",
+	.step = 1L << 18,
+};
+
+/* The step is the one of cri-proxy. */
+static struct live_inotify_limit live_inotify_max_instances = {
+	.name = "fs.inotify.max_user_instances",
+	.path = "sys/fs/inotify/max_user_instances",
+	.step = 1L << 8,
+};
+
 /* Set after the fault injection faked its one ENOSPC */
 static bool live_inotify_enospc_faked;
 
-/* Returns 0 after a raise, -1 with errno unchanged when CRIU does not raise. */
-static int live_inotify_raise_watches(void)
+/*
+ * Room for twice the need of the container, like cri-proxy, but at least LIVE_INOTIFY_RAISE_MIN raises:
+ * other restores of the same user can use up the room of a raise before this task does.
+ */
+static unsigned long live_inotify_max_raises(const struct live_inotify_limit *l)
+{
+	unsigned long raises = DIV_ROUND_UP(2 * l->need, (unsigned long)l->step);
+
+	return max(raises, (unsigned long)LIVE_INOTIFY_RAISE_MIN);
+}
+
+/* Returns 0 after a raise, -1 with errno unchanged when CRIU does not raise. Needs CRIU's own euid. */
+static int live_inotify_raise_limit(struct live_inotify_limit *l)
 {
 	long limit, raised;
 	char buf[32];
 	int fd, saved = errno, ret = -1;
 	ssize_t n;
 
-	if (!opts.live_inotify_raise_watches)
+	if (!opts.live_inotify_raise_limits)
 		goto out;
-	if (live_inotify_raises >= LIVE_INOTIFY_RAISE_MAX) {
-		pr_warn("Not raising fs.inotify.max_user_watches again: %u raises in this task\n", live_inotify_raises);
+	if (l->raises >= live_inotify_max_raises(l)) {
+		pr_warn("Not raising %s again: %lu raises in this task\n", l->name, l->raises);
 		goto out;
 	}
 
 	/* CRIU's own /proc: the restored mount namespace may have a read-only /proc/sys */
-	fd = openat(get_service_fd(CR_PROC_FD_OFF), "sys/fs/inotify/max_user_watches", O_RDWR);
+	fd = openat(get_service_fd(CR_PROC_FD_OFF), l->path, O_RDWR);
 	if (fd < 0) {
-		pr_pwarn("Can't open fs.inotify.max_user_watches to raise it");
+		pr_pwarn("Can't open %s to raise it", l->name);
 		goto out;
 	}
 
 	n = pread(fd, buf, sizeof(buf) - 1, 0);
 	if (n <= 0) {
-		pr_pwarn("Can't read fs.inotify.max_user_watches");
+		pr_pwarn("Can't read %s", l->name);
 		goto close;
 	}
 	buf[n] = '\0';
 	limit = strtol(buf, NULL, 10);
 	if (limit <= 0 || limit >= INT_MAX) {
-		pr_warn("Not raising fs.inotify.max_user_watches %ld\n", limit);
+		pr_warn("Not raising %s %ld\n", l->name, limit);
 		goto close;
 	}
 
 	/* The sysctl accepts at most INT_MAX */
-	raised = min(limit + LIVE_INOTIFY_RAISE_STEP, (long)INT_MAX);
+	raised = min(limit + l->step, (long)INT_MAX);
 	n = snprintf(buf, sizeof(buf), "%ld", raised);
 	if (pwrite(fd, buf, n, 0) != n) {
-		pr_pwarn("Can't raise fs.inotify.max_user_watches from %ld to %ld", limit, raised);
+		pr_pwarn("Can't raise %s from %ld to %ld", l->name, limit, raised);
 		goto close;
 	}
 
-	live_inotify_raises++;
-	pr_warn("Raised fs.inotify.max_user_watches from %ld to %ld after ENOSPC (raise %u of %d in this task)\n", limit,
-		raised, live_inotify_raises, LIVE_INOTIFY_RAISE_MAX);
+	l->raises++;
+	pr_warn("Raised %s from %ld to %ld after %s (raise %lu of %lu in this task)\n", l->name, limit, raised,
+		saved == EMFILE ? "EMFILE" : "ENOSPC", l->raises, live_inotify_max_raises(l));
 	ret = 0;
 close:
 	close(fd);
@@ -317,8 +352,27 @@ out:
 	return ret;
 }
 
-/* inotify_add_watch() that raises the watch limit on ENOSPC, see live_inotify_raise_watches(). */
-static int live_inotify_add_watch(int fd, const char *path, uint32_t mask)
+/* Creates a restored instance, raises the instance limit on EMFILE. */
+static int live_inotify_init1(InotifyFileEntry *ife)
+{
+	int fd;
+
+	do {
+		fd = live_inotify_try_init1(ife);
+	} while (fd < 0 && errno == EMFILE && !live_inotify_raise_limit(&live_inotify_max_instances));
+
+	if (fd < 0)
+		pr_perror("Can't create inotify fd for id %#08x (flags %#x, euid %u%s)", ife->id, ife->flags,
+			  live_inotify_euid(), live_inotify_euid_note());
+	return fd;
+}
+
+/*
+ * inotify_add_watch() that raises the watch limit on ENOSPC, see live_inotify_raise_limit().
+ * The kernel allocates the wd before it checks the limit, so a failed call uses up the wd set by the caller.
+ * Set want_wd again before each retry.
+ */
+static int live_inotify_add_watch(int fd, const char *path, uint32_t mask, int want_wd)
 {
 	int wd;
 
@@ -330,7 +384,11 @@ static int live_inotify_add_watch(int fd, const char *path, uint32_t mask)
 		} else {
 			wd = inotify_add_watch(fd, path, mask);
 		}
-		if (wd >= 0 || errno != ENOSPC || live_inotify_raise_watches())
+		if (wd >= 0 || errno != ENOSPC || live_inotify_raise_limit(&live_inotify_max_watches))
 			return wd;
+		if (kdat.has_inotify_setnextwd && ioctl(fd, INOTIFY_IOC_SETNEXTWD, want_wd)) {
+			pr_perror("Can't set next inotify wd to %#x again after ENOSPC", want_wd);
+			return -1;
+		}
 	}
 }
