@@ -6,7 +6,7 @@
  * 1. CRIU creates an inotify instance under the dumped euid of its task, except as live_inotify_euid() says.
  *    Upstream creates all of them as root, so the watches of all restored tasks fill root's limit on the node.
  *
- * 2. With --live-inotify-raise-limits, CRIU raises an inotify limit of the node when it is full.
+ * 2. CRIU raises an inotify limit of the node when it is full.
  *
  * 3. CRIU arms inotify watches on ghost files again after ghost cleanup.
  *
@@ -223,7 +223,7 @@ static int live_inotify_try_init1(InotifyFileEntry *ife)
 }
 
 /*
- * --live-inotify-raise-limits. The kernel does not show how full the counter of a user is,
+ * The kernel does not show how full the counter of a user is,
  * so CRIU cannot raise a limit in advance: it waits for the error, raises by one step and retries.
  * Two tasks can raise at the same time, and one raise is then lost. No lock: the next error raises again.
  */
@@ -273,8 +273,6 @@ static int live_inotify_raise_limit(struct live_inotify_limit *l)
 	int fd, saved = errno, ret = -1;
 	ssize_t n;
 
-	if (!opts.live_inotify_raise_limits)
-		goto out;
 	if (l->raises >= live_inotify_max_raises(l)) {
 		pr_warn("Not raising %s again: %lu raises in this task\n", l->name, l->raises);
 		goto out;

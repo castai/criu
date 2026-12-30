@@ -197,7 +197,6 @@ struct cr_options {
 	bool overlayfs;
 	int ghost_fiemap;
 	size_t ghost_limit;
-	int live_inotify_raise_limits;
 	struct list_head irmap_scan_paths;
 	bool lsm_supplied;
 	char *lsm_profile;
