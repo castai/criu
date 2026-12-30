@@ -1,13 +1,12 @@
 /*
  * Live-migration: inotify restore differs from upstream in three ways.
  *
- * 1. CRIU creates each restored inotify instance under the dumped euid of its task.
- *    The kernel then charges the instance and its watches to the same user as before the dump.
- *    See the comment above live_inotify_save_dumped_euid().
+ * Documentation/under-the-hood/fsnotify_live.md describes 1 and 2.
  *
- * 2. With --live-inotify-raise-limits, CRIU raises fs.inotify.max_user_watches when a watch fails with ENOSPC,
- *    and fs.inotify.max_user_instances when an instance fails with EMFILE.
- *    See the comment above live_inotify_raise_limit().
+ * 1. CRIU creates an inotify instance under the dumped euid of its task, except as live_inotify_euid() says.
+ *    Upstream creates all of them as root, so the watches of all restored tasks fill root's limit on the node.
+ *
+ * 2. With --live-inotify-raise-limits, CRIU raises an inotify limit of the node when it is full.
  *
  * 3. CRIU arms inotify watches on ghost files again after ghost cleanup.
  *
@@ -144,21 +143,6 @@ int live_fsnotify_collect_restorer_args(struct task_restore_args *ta)
 	return 0;
 }
 
-/*
- * Live-migration: CRIU charges restored inotify instances to the dumped euid.
- * Documentation/under-the-hood/fsnotify_live.md describes the scheme and its limits.
- *
- * The kernel charges an instance and its watches to the euid that calls inotify_init1().
- * So only the instance creation needs the dumped euid, and the watches stay with CRIU's creds.
- * The calling thread switches its euid around inotify_init1(), like restore_fown() in files.c.
- *
- * The switch resets the dumpable flag of the mm until the task sets it again.
- * In that window, an open of /proc/<pid>/ files of the task needs CAP_SYS_PTRACE in the initial user namespace.
- * Without a restored user namespace, the other restored tasks are still real root and have it. In one, they do not.
- * So CRIU does not switch in a restored user namespace.
- * There the kernel charges the owner of the namespace in the parent anyway, whatever the euid inside.
- */
-
 void live_inotify_save_dumped_euid(CoreEntry *core)
 {
 	/* Old images keep the creds in a separate image: no dumped euid then */
@@ -168,10 +152,16 @@ void live_inotify_save_dumped_euid(CoreEntry *core)
 	}
 }
 
-/* Set after a failed switch: the task then creates its other instances under CRIU's euid. */
+/* After one failed switch, the task does not try again: one warning per task, not one per instance. */
 static bool live_inotify_switch_failed;
 
-/* The euid that the kernel charges for an inotify instance this task creates. */
+/*
+ * The euid for inotify_init1(). The kernel charges the instance and all its watches to it.
+ *
+ * It is CRIU's own euid in a restored user namespace. A switch resets the dumpable flag of the task for a moment.
+ * The other restored tasks then need CAP_SYS_PTRACE in the initial user namespace to open its /proc/<pid>/ files,
+ * and inside a user namespace they do not have it.
+ */
 static uid_t live_inotify_euid(void)
 {
 	if (rsti(current)->has_inotify_euid && !(root_ns_mask & CLONE_NEWUSER) && !live_inotify_switch_failed)
@@ -179,7 +169,7 @@ static uid_t live_inotify_euid(void)
 	return geteuid();
 }
 
-/* Marks an euid in the error lines that is CRIU's own, not the dumped one. */
+/* For the error lines: why live_inotify_euid() is CRIU's own euid. */
 static const char *live_inotify_euid_note(void)
 {
 	if (!rsti(current)->has_inotify_euid)
@@ -191,34 +181,17 @@ static const char *live_inotify_euid_note(void)
 	return "";
 }
 
-/*
- * Sets the euid of the calling thread only, with the raw syscall.
- * glibc setresuid() sets it in every thread of the process, and the root task also runs the async daemon threads.
- */
-static int live_inotify_setresuid(uid_t euid)
-{
-#ifdef __NR_setresuid32
-	return syscall(__NR_setresuid32, -1, euid, -1);
-#else
-	return syscall(__NR_setresuid, -1, euid, -1);
-#endif
-}
-
-/*
- * One inotify_init1() under the dumped euid of the task, see the comment above live_inotify_save_dumped_euid().
- * Returns -1 with the errno of the failed call.
- */
+/* Returns -1 on failure. errno is EMFILE only when inotify_init1() failed with it. */
 static int live_inotify_try_init1(InotifyFileEntry *ife)
 {
 	uid_t euid = live_inotify_euid(), own = geteuid();
 	bool switched = false;
-	int fd, err, dumpable = -1;
+	int fd, err;
 
 	if (euid != own) {
-		dumpable = prctl(PR_GET_DUMPABLE, 0, 0, 0, 0);
 		if (fault_injected(FI_LIVE_INOTIFY_NO_SETUID))
 			errno = EPERM;
-		else if (dumpable >= 0 && !live_inotify_setresuid(euid))
+		else if (!setresuid(-1, euid, -1))
 			switched = true;
 		if (!switched) {
 			pr_pwarn("Can't switch to euid %u for inotify %#08x, "
@@ -233,7 +206,7 @@ static int live_inotify_try_init1(InotifyFileEntry *ife)
 	err = errno;
 
 	/* Back to CRIU's euid, then set the dumpable flag again: the euid change reset it */
-	if (switched && (live_inotify_setresuid(own) || prctl(PR_SET_DUMPABLE, dumpable, 0, 0, 0))) {
+	if (switched && (setresuid(-1, own, -1) || prctl(PR_SET_DUMPABLE, 1, 0, 0, 0))) {
 		pr_perror("Can't restore euid %u and the dumpable flag after inotify %#08x", own, ife->id);
 		if (fd >= 0)
 			close(fd);
@@ -250,14 +223,9 @@ static int live_inotify_try_init1(InotifyFileEntry *ife)
 }
 
 /*
- * Live-migration: --live-inotify-raise-limits.
- * A watch fails with ENOSPC when a counter of the instance's user reaches fs.inotify.max_user_watches.
- * inotify_init1() fails with EMFILE when a counter of the caller's user reaches fs.inotify.max_user_instances.
- * Both limits belong to the initial user namespace and apply to every user of the node.
- * The kernel does not show how much of a counter is in use, so CRIU reacts to the error, not to a computed need:
- * it raises the limit by one step through its own /proc and retries the call.
- * CRIU writes only a higher value than it read. cri-proxy may write the same files before the restore.
- * A write of another writer between the read and the write can still be lost.
+ * --live-inotify-raise-limits. The kernel does not show how full the counter of a user is,
+ * so CRIU cannot raise a limit in advance: it waits for the error, raises by one step and retries.
+ * Two tasks can raise at the same time, and one raise is then lost. No lock: the next error raises again.
  */
 #define LIVE_INOTIFY_RAISE_MIN 8
 
@@ -266,27 +234,28 @@ struct live_inotify_limit {
 	/* Relative to /proc */
 	const char *path;
 	long step;
-	/* What the whole container restores. Counted when CRIU reads the images, before it forks the tasks. */
+	/* Of the whole container: CRIU counts it while it reads the images, before it forks the tasks */
 	unsigned long need;
-	/* The raises of this task, at most live_inotify_max_raises() */
+	/* Of this task only */
 	unsigned long raises;
 };
 
 static struct live_inotify_limit live_inotify_max_watches = {
 	.name = "fs.inotify.max_user_watches",
 	.path = "sys/fs/inotify/max_user_watches",
+	/* A quarter of the highest kernel default */
 	.step = 1L << 18,
 };
 
-/* The step is the one of cri-proxy. */
 static struct live_inotify_limit live_inotify_max_instances = {
 	.name = "fs.inotify.max_user_instances",
 	.path = "sys/fs/inotify/max_user_instances",
+	/* Twice the kernel default */
 	.step = 1L << 8,
 };
 
 /*
- * Room for twice the need of the container, like cri-proxy, but at least LIVE_INOTIFY_RAISE_MIN raises:
+ * Room for twice the need of the container, but at least LIVE_INOTIFY_RAISE_MIN raises:
  * other restores of the same user can use up the room of a raise before this task does.
  */
 static unsigned long live_inotify_max_raises(const struct live_inotify_limit *l)
@@ -349,7 +318,7 @@ out:
 	return ret;
 }
 
-/* Creates a restored instance, raises the instance limit on EMFILE. */
+/* EMFILE can also mean that the task has no free fd. CRIU cannot open the sysctl then, and does not raise. */
 static int live_inotify_init1(InotifyFileEntry *ife)
 {
 	int fd;
@@ -365,9 +334,8 @@ static int live_inotify_init1(InotifyFileEntry *ife)
 }
 
 /*
- * inotify_add_watch() that raises the watch limit on ENOSPC, see live_inotify_raise_limit().
- * The kernel allocates the wd before it checks the limit, so a failed call uses up the wd set by the caller.
- * Set want_wd again before each retry.
+ * The kernel allocates the wd before it checks the limit. So a failed call uses up the wd that the caller set
+ * with INOTIFY_IOC_SETNEXTWD, and a retry must set it again.
  */
 static int live_inotify_add_watch(int fd, const char *path, uint32_t mask, int want_wd)
 {

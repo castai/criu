@@ -41,6 +41,7 @@ This directory contains technical documentation detailing the internal implement
 * [KCMP Trees](kcmp-trees.md): Using `kcmp` to deduplicate shared resources.
 * [Validate Files on Restore](validate-files-on-restore.md): Ensuring file consistency.
 * [FSNotify](fsnotify.md): Checkpointing inotify and fanotify marks.
+* [FSNotify Live](fsnotify_live.md): Who pays for restored inotify instances, and the raise of the inotify limits.
 * [AIO](aio.md): Checkpointing asynchronous I/O contexts.
 
 ## Networking

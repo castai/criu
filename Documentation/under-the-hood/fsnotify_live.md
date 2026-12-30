@@ -12,7 +12,7 @@ A charge in a child user namespace also counts against the owner of that namespa
 
 Upstream CRIU calls `inotify_init1()` before it restores the task's credentials,
 so root pays for every restored instance.
-The Live code switches the euid of the calling thread to the dumped euid for the `inotify_init1()` call,
+The Live code switches the euid of the task to the dumped euid for the `inotify_init1()` call,
 then switches back.
 CRIU adds the watches with its own credentials, and the kernel charges them to the instance.
 If the switch fails, CRIU logs a warning and creates the remaining instances of the task under its own euid.
@@ -39,7 +39,7 @@ With this option, CRIU raises a limit and retries the call:
 - `ENOSPC` from `inotify_add_watch()` adds 2^18 to `fs.inotify.max_user_watches`.
 - `EMFILE` from `inotify_init1()` adds 2^8 to `fs.inotify.max_user_instances`.
 
-The kernel exports no per-user usage, so CRIU reacts to the error and does not compute a need.
+The kernel exports no per-user usage, so CRIU cannot raise a limit in advance. It reacts to the error.
 CRIU writes through its own `/proc` fd, and never above `INT_MAX`.
 Each restored process raises a limit at most `max(8, roundup(2 * need / step))` times.
 `need` is the number of watches or instances in the images of the container. A shared instance counts once.
@@ -47,7 +47,7 @@ The limits apply to every user of the node and stay until the node restarts.
 
 CRIU writes only a higher value than it read.
 Another writer (for example cri-proxy of castai/live) can write between the read and the write,
-and CRIU then overwrites that raise.
+and CRIU then overwrites that raise. The next failed call raises the limit again.
 The write needs euid 0 of the initial user namespace.
 In a restored user namespace whose root does not map to host uid 0, the write fails, and CRIU does not raise.
 CRIU logs each raise at warning level: `Raised fs.inotify.max_user_watches from <old> to <new> after ENOSPC`,

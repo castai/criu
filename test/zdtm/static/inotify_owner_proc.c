@@ -30,7 +30,7 @@ TEST_OPTION(dirname, string, "directory name", 1);
  * Two tasks each hold an inotify instance of TEST_UID and an fd of /proc/<peer>/environ, with the inotify fd first.
  * Each task creates its instance before it opens the environ of the peer.
  * So whatever the order of the two tasks, one of the opens comes after the instance of the peer.
- * ns: the opens must pass the switch window. uns: CRIU must not switch.
+ * ns: the opens must pass the switch window. uns: CRIU must not switch, which inotify_owner_proc.hook checks.
  */
 #define TEST_UID 1000
 
@@ -110,7 +110,10 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 
+	/* Each side closes the pipe ends of the other, so that a read ends when the other side dies */
 	if (child == 0) {
+		close(ready[0]);
+		close(go[1]);
 		if (prepare(parent, &ifd, &efd))
 			_exit(1);
 		c = 0;
@@ -125,6 +128,8 @@ int main(int argc, char *argv[])
 		_exit(check(ifd, efd) ? 1 : 0);
 	}
 
+	close(ready[1]);
+	close(go[0]);
 	if (prepare(child, &ifd, &efd))
 		goto err;
 	if (read(ready[0], &c, 1) != 1) {
