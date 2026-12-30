@@ -14,6 +14,10 @@ if [ $NOBTRFS -eq 1 ] ; then
 	./test/zdtm.py run -t zdtm/static/inotify_irmap --fault 128 --pre 2 -f uns || fail
 fi
 
+# Live: the inotify euid switch fails, CRIU falls back to its own euid (ns: uns does not switch)
+# CRIU_FAULT tells inotify_owner_proc.hook about the fault
+CRIU_FAULT=201 ./test/zdtm.py run -t zdtm/static/inotify_owner_proc --fault 201 -f ns || fail
+
 ./test/zdtm.py run -t zdtm/static/env00 --fault 129 -f uns || fail
 ./test/zdtm.py run -t zdtm/static/vdso01 --fault 127 || fail
 ./test/zdtm.py run -t zdtm/static/vdso-proxy --fault 127 --iters 3 || fail
