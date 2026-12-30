@@ -30,12 +30,12 @@ Limits:
   gets another payer than before the dump.
 - **Old images:** credentials in a separate image give no dumped euid. CRIU then uses its own euid.
 - **Fanotify:** groups stay with CRIU's credentials, because `fanotify_init()` needs `CAP_SYS_ADMIN` for some flags.
-- **Full counters:** when the dumped user is at its limit on the node, the restore fails,
-  also when root has room. CRIU does not charge root instead. The option below raises the limits.
+- **Full counters:** when the dumped user is at its limit on the node, CRIU raises the limit, as described below.
+  It does not charge root instead, also when root has room. If CRIU cannot raise the limit, the restore fails.
 
-## Raise of the limits (`--live-inotify-raise-limits`)
+## Raise of the limits
 
-With this option, CRIU raises a limit and retries the call:
+When a limit is full on restore, CRIU raises it and retries the call:
 - `ENOSPC` from `inotify_add_watch()` adds 2^18 to `fs.inotify.max_user_watches`.
 - `EMFILE` from `inotify_init1()` adds 2^8 to `fs.inotify.max_user_instances`.
 

@@ -783,13 +783,6 @@ is passed, and the listed values are added to *fpu* and *ins*: pass
     *cpu*:::    The HWCAPs and the CPU identities (MIDR_EL1) must be equal.
                 A different CPU model never blocks restore in other modes.
 
-*--live-inotify-raise-limits*::
-    Raise *fs.inotify.max_user_watches* or *fs.inotify.max_user_instances*
-    of the host and try again, when an inotify watch or instance cannot be
-    restored because the limit is full. The new limit applies to all users
-    of the host, and *criu* does not lower it again.
-    This does not work in a user namespace where root is not the host's root.
-
 *--weak-sysctls*::
    Silently skip restoring sysctls that are not available. This allows
    to restore on an older kernel, or a kernel configured without some

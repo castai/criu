@@ -10,7 +10,7 @@
 #include "inotify_euid.h"
 #include "sysctl.h"
 
-const char *test_doc = "Check that --live-inotify-raise-limits rescues a restore that gets EMFILE for an instance";
+const char *test_doc = "Check that CRIU raises the limit when a restore gets EMFILE for an instance";
 const char *test_author = "CAST AI";
 
 char *dirname;
